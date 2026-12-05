@@ -1,3 +1,4 @@
+// GENERATED from shared/review-round.cjs by scripts/sync-shared.cjs - edit shared/review-round.cjs, then run: node scripts/sync-shared.cjs
 'use strict';
 
 const BLOCK_LIMIT = 2;

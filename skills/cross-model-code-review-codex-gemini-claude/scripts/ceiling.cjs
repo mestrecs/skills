@@ -1,3 +1,4 @@
+// GENERATED from shared/ceiling.cjs by scripts/sync-shared.cjs - edit shared/ceiling.cjs, then run: node scripts/sync-shared.cjs
 'use strict';
 // Ceiling markers, quota file reading, and quota-error detection.
 // Generic quota contract: ~/.engine-switch/quota-<engine>.json holding

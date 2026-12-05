@@ -11,6 +11,10 @@ Thanks for helping. This repo holds Agent Skills: a folder with a `SKILL.md`, pl
 - The text must match the code: if you change a flag or an exit code, change `SKILL.md` and the references in the same pull request.
 - No secrets, no private paths, no names of real people or companies in code, tests or docs.
 
+## Shared files
+
+Edit the source in `shared/`, then run `node scripts/sync-shared.cjs` from the repo root to regenerate the copies bundled with each skill. CI runs `node scripts/sync-shared.cjs --check` to verify that every copy matches its source.
+
 ## Before you open a pull request
 
 ```bash

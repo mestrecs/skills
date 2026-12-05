@@ -1,3 +1,4 @@
+// GENERATED from shared/cli-process.cjs by scripts/sync-shared.cjs - edit shared/cli-process.cjs, then run: node scripts/sync-shared.cjs
 'use strict';
 const cp = require('child_process');
 const fs = require('fs');
@@ -62,7 +63,7 @@ function reserveHelper(dir, limit) {
   const release = () => { try { fs.rmdirSync(slot); } catch (_) {} };
   try {
     const live = fs.readdirSync(dir).filter((name) => {
-      if (!/^[1-9]\\d*$/.test(name)) return false;
+      if (!/^[1-9]\d*$/.test(name)) return false;
       try {
         process.kill(Number(name), 0);
         return true;

@@ -1,3 +1,4 @@
+// GENERATED from shared/engine-switch.cjs by scripts/sync-shared.cjs - edit shared/engine-switch.cjs, then run: node scripts/sync-shared.cjs
 'use strict';
 // Per-chat engine key in ~/.engine-switch/chats/<session>.json.
 // Usage:

@@ -1,3 +1,4 @@
+// GENERATED from shared/cli-process.cjs by scripts/sync-shared.cjs - edit shared/cli-process.cjs, then run: node scripts/sync-shared.cjs
 'use strict';
 const cp = require('child_process');
 const fs = require('fs');
@@ -54,4 +55,30 @@ function killTree(child) {
   } catch (_) {}
 }
 
-module.exports = { spawnCli, spawnCliSync, killTree };
+// Reserve before counting so overlapping starts cannot both claim the last slot.
+function reserveHelper(dir, limit) {
+  fs.mkdirSync(dir, { recursive: true });
+  const slot = path.join(dir, String(process.pid));
+  fs.mkdirSync(slot);
+  const release = () => { try { fs.rmdirSync(slot); } catch (_) {} };
+  try {
+    const live = fs.readdirSync(dir).filter((name) => {
+      if (!/^[1-9]\d*$/.test(name)) return false;
+      try {
+        process.kill(Number(name), 0);
+        return true;
+      } catch (err) {
+        if (err.code !== 'ESRCH') return true;
+        try { fs.rmdirSync(path.join(dir, name)); } catch (_) {}
+        return false;
+      }
+    });
+    if (live.length <= limit) return release;
+    throw new Error('all helper slots are occupied (limit ' + limit + ')');
+  } catch (err) {
+    release();
+    throw err;
+  }
+}
+
+module.exports = { spawnCli, spawnCliSync, killTree, reserveHelper };
