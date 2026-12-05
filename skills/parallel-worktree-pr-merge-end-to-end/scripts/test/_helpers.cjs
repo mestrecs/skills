@@ -6,15 +6,15 @@ const os = require('os');
 const path = require('path');
 const cp = require('child_process');
 // Environment for test children. Windows matches variable names case-insensitively, so a
-// leftover "git_dir" or "fake_engine_fix" would still reach git or the fake engine: drop every
-// spelling of the names the tests control, then set ours.
-const DROP = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR',
-  'FAKE_ENGINE_FIX', 'FAKE_ENGINE_PROMPT', 'FAKE_CHECKS_FAIL']);
+// leftover "git_dir", "fake_engine_fix" or "parallel_pr_freemem_gb" would still reach git, the
+// fake engine or the queue: drop every spelling of the names the tests control, then set ours.
+const DROP = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR']);
+const controlled = (name) => DROP.has(name) || name.startsWith('PARALLEL_PR_') || name.startsWith('FAKE_');
 function testEnv(extra) {
   const ours = new Set(Object.keys(extra).map((k) => k.toUpperCase()));
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (!DROP.has(k.toUpperCase()) && !ours.has(k.toUpperCase())) env[k] = v;
+    if (!controlled(k.toUpperCase()) && !ours.has(k.toUpperCase())) env[k] = v;
   }
   return Object.assign(env, extra);
 }
