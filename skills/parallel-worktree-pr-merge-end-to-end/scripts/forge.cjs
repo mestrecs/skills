@@ -112,7 +112,7 @@ function gitlab(cfg, cwd) {
         return brief(api('', 'POST', { source_branch: branch, target_branch: cfg.baseBranch, title, description: body }));
       } catch (error) {
         // Another delivery may have created this MR after our lookup.
-        if (error.httpStatus === 409) {
+        if (error.httpStatus === 409 || error.alreadyExists) {
           const existing = this.findOpenPr(branch);
           if (existing) return existing;
         }

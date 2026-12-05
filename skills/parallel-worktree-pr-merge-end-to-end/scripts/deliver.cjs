@@ -267,14 +267,15 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
   const forge = createForge(cfg, dir);
   const previousHead = isGitLab ? sha(dir, 'HEAD') : null;
   const maxWaitMs = Number(flags['max-wait'] || 900) * 1000;
+  const resume = (n) => {
+    record.pr = n;
+    say('MR ' + n + ' already merged');
+    return finishDelivery({ cfg, forge, dir, branch, n, recordTime });
+  };
   if (previousHead) {
     let merged;
     try { merged = forge.listMerged(branch).find((pr) => pr.headSha === previousHead); } catch (error) { throw new Stop(4, error.message); }
-    if (merged) {
-      record.pr = merged.number;
-      say('MR ' + merged.number + ' already merged');
-      return 0;
-    }
+    if (merged) return resume(merged.number);
   }
 
   // 1. up to date with base
@@ -308,7 +309,7 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
     finally { if (lock) common.releaseLock(lock); }
   });
   record.pr = n;
-  if (alreadyMerged) { say('MR ' + n + ' already merged'); return 0; }
+  if (alreadyMerged) return resume(n);
   say('PR ' + n);
 
   // 4. review (outside the merge lock: it is slow)
@@ -372,7 +373,10 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
       review: review.needsReview(cfg.review, files) ? reviewGate(dir, cfg, n) : { ok: true },
     }));
     if (!gate.ok) throw new Stop(4, 'gate refused: ' + gate.reason);
-    if (flags['wait-for-checks']) time('checks', () => waitForChecks(cfg, forge, n, head, dir, tested.base));
+    // A review-only commit can skip the local suite, so GitLab must test that SHA in CI.
+    if (flags['wait-for-checks'] || (isGitLab && head !== tested.head)) {
+      time('checks', () => waitForChecks(cfg, forge, n, head, dir, tested.base));
+    }
     try {
       time('merge', () => forge.mergePr(n, { headSha: head, squash: flags.squash, authorEmail: flags['author-email'] }));
     } catch (error) { throw new Stop(4, 'merge refused: ' + error.message); }
@@ -381,26 +385,34 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
   } finally {
     common.releaseLock(lockFile);
   }
+  return finishDelivery({ cfg, forge, dir, branch, n, merged, recordTime });
+}
 
-  // 6. after the merge: cleanup, deploy, health. The code is already in; failures here exit 1.
+// After the merge, failures exit 1. Keep GitLab's worktree available to retry deploy.
+async function finishDelivery({ cfg, forge, dir, branch, n, merged, recordTime }) {
+  const isGitLab = cfg.forge === 'gitlab';
   const problems = [];
-  const cleanupStarted = performance.now();
-  try {
-    if (branch.startsWith('pr/')) {
-      const r = common.run(process.execPath, [path.join(__dirname, 'worktree.cjs'), 'remove', branch.slice(3), '--delete-branch'], { cwd: mainRoot(dir) });
-      if (r.status !== 0) problems.push('cleanup: ' + common.tail(r.stderr, 5));
-    }
-  } catch (e) { problems.push('cleanup: ' + e.message); }
-  finally { recordTime('cleanup', cleanupStarted); }
+  const cleanup = () => {
+    const started = performance.now();
+    try {
+      if (branch.startsWith('pr/')) {
+        const r = common.run(process.execPath, [path.join(__dirname, 'worktree.cjs'), 'remove', branch.slice(3), '--delete-branch'], { cwd: mainRoot(dir) });
+        if (r.status !== 0) problems.push('cleanup: ' + common.tail(r.stderr, 5));
+      }
+    } catch (e) { problems.push('cleanup: ' + e.message); }
+    finally { recordTime('cleanup', started); }
+  };
+  if (!isGitLab) cleanup();
   const deployStarted = performance.now();
   try {
-    if (cfg.deploy.mode === 'vps-actions') {
+    if (isGitLab || cfg.deploy.mode === 'vps-actions') {
       merged = forge.mergeCommit(n);
       if (!merged) throw new Error('could not identify the merge commit for deploy');
     }
     await deploy(cfg, forge, merged);
   } catch (e) { problems.push(e.message); }
   finally { recordTime('deploy', deployStarted); }
+  if (isGitLab && !problems.length) cleanup();
   if (problems.length) {
     for (const p of problems) say('POST-MERGE PROBLEM: ' + p);
     return 1;

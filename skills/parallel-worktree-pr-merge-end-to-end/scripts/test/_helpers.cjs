@@ -9,13 +9,14 @@ const cp = require('child_process');
 // leftover "git_dir", "fake_engine_fix" or "parallel_pr_freemem_gb" would still reach git, the
 // fake engine or the queue: drop every spelling of the names the tests control, then set ours.
 const DROP = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR',
-  'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']);
+  'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN',
+  'GLAB_TOKEN', 'OAUTH_TOKEN', 'CI_JOB_TOKEN']);
 const controlled = (name) => DROP.has(name) || name.startsWith('PARALLEL_PR_') || name.startsWith('FAKE_');
 function testEnv(extra) {
   const ours = new Set(Object.keys(extra).map((k) => k.toUpperCase()));
   const env = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (!controlled(k.toUpperCase()) && !ours.has(k.toUpperCase())) env[k] = v;
+  for (const key of Object.keys(process.env)) {
+    if (!controlled(key.toUpperCase()) && !ours.has(key.toUpperCase())) env[key] = process.env[key];
   }
   return Object.assign(env, extra);
 }
@@ -88,7 +89,7 @@ const fail = (code, message) => { console.error('glab: ' + code + ' ' + message)
 if (a[0] === '--version') { console.log('glab 1.58.0'); process.exit(0); }
 assert.equal(opt('--hostname'), 'gitlab.example.invalid');
 assert.equal(process.env.GITLAB_HOST, 'gitlab.example.invalid');
-assert.equal(process.env.GITLAB_TOKEN, undefined);
+assert.ok(!Object.hasOwn(process.env, 'GITLAB_TOKEN'));
 if (a[0] === 'auth') { assert.equal(a[1], 'status'); process.exit(0); }
 assert.equal(a[0], 'api');
 const endpoint = new URL('https://example.invalid/' + a[1]);
@@ -116,14 +117,22 @@ if (method === 'GET' && !iid) {
   if (!p) fail(404, 'MR was not found');
   st.calls.push('mr view');
   const info = mr(p);
-  info.head_pipeline = { sha: info.sha, status: process.env.FAKE_CHECKS_FAIL ? 'failed' : 'success' };
+  info.head_pipeline = { sha: process.env.FAKE_PIPELINE_SHA || info.sha,
+    status: process.env.FAKE_CHECKS_FAIL ? 'failed' : 'success' };
+  if (info.state === 'opened') st.calls.push('PIPELINE ' + info.head_pipeline.sha + ' ' + info.head_pipeline.status);
   emit(info);
 } else {
   assert.equal(opt('--header'), 'Content-Type: application/json');
   assert.equal(opt('--input'), '-');
   const input = JSON.parse(fs.readFileSync(0, 'utf8'));
   if (method === 'POST' && !iid) {
-    if (st.prs.some((item) => item.head === input.source_branch && item.base === input.target_branch && item.state === 'open')) fail(409, 'another MR already exists');
+    const existing = st.prs.find((item) => item.head === input.source_branch && item.base === input.target_branch && item.state === 'open');
+    if (existing) {
+      save();
+      const response = JSON.stringify({ message: ['Another open merge request already exists for this source branch: !' + existing.number] });
+      if (process.env.FAKE_GLAB_NO_CONFLICT_STATUS) { console.error('glab: ' + response); process.exit(1); }
+      fail(409, response);
+    }
     st.calls.push('mr create');
     const created = { number: st.prs.length + 1, head: input.source_branch, base: input.target_branch,
       title: input.title, body: input.description, state: 'open' };
@@ -145,6 +154,7 @@ if (method === 'GET' && !iid) {
       'commit-tree', have + '^{tree}', '-p', git('rev-parse', 'refs/heads/' + p.base), '-m', 'Squashed MR') : have;
     git('update-ref', 'refs/heads/' + p.base, landed);
     p.state = 'merged'; p.sha = have; p.mergeSha = landed;
+    if (process.env.FAKE_GLAB_DROP_MERGE_RESPONSE) { save(); process.exit(1); }
     emit(mr(p));
   } else fail(400, 'unsupported operation');
 }

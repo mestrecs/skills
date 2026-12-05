@@ -427,19 +427,22 @@ test('--install-guard atomically replaces BOM settings and the installed Gemini 
     'const rename = fs.renameSync;',
     'fs.renameSync = (source, target) => {',
     "  if (path.dirname(source) !== path.dirname(target)) throw Object.assign(new Error('cross-volume rename'), { code: 'EXDEV' });",
-    "  if (process.env.GUARD_TEST_RENAME_FAIL) throw Object.assign(new Error('rename rejected'), { code: 'EACCES' });",
+    "  const operation = target.endsWith('.lock.update') ? 'lock' : 'settings';",
+    "  if (process.env.GUARD_TEST_RENAME_FAIL === operation) throw Object.assign(new Error('rename rejected'), { code: 'EACCES' });",
     '  rename(source, target);',
     '};',
   ].join('\n'));
   const install = ['--require', volumeCheck, path.join(copiedScripts, 'config.cjs'), '--install-guard', '--tools', 'gemini'];
-  const failed = spawnSync(process.execPath, install, {
-    cwd: repo, encoding: 'utf8', env: { ...process.env, GUARD_TEST_RENAME_FAIL: '1' },
-  });
-  assert.ifError(failed.error);
-  assert.equal(failed.status, 2);
-  assert.match(failed.stderr, /could not install git guard.*EACCES/);
-  assert.equal(fs.readFileSync(target, 'utf8'), original);
-  assert.deepEqual(fs.readdirSync(path.dirname(target)), ['settings.json']);
+  for (const operation of ['lock', 'settings']) {
+    const failed = spawnSync(process.execPath, install, {
+      cwd: repo, encoding: 'utf8', env: { ...process.env, GUARD_TEST_RENAME_FAIL: operation },
+    });
+    assert.ifError(failed.error);
+    assert.equal(failed.status, 2);
+    assert.match(failed.stderr, /could not install git guard.*EACCES/);
+    assert.equal(fs.readFileSync(target, 'utf8'), original);
+    assert.deepEqual(fs.readdirSync(path.dirname(target)), ['settings.json']);
+  }
   execFileSync(process.execPath, install, { cwd: repo });
   const settings = readSettings(repo, settingsFile);
   assert.equal(settings.otherSetting, true);

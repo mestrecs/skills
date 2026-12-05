@@ -4,7 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { createForge } = require('../forge.cjs');
-const { parseRemote, detectForge } = require('../forge-host.cjs');
+const { parseRemote, detectForge, gitLabProject, glabClient } = require('../forge-host.cjs');
+const common = require('../common.cjs');
 const { resolveWorktreeDir, validateConfig, loadConfig, DEFAULTS } = require('../config.cjs');
 const h = require('./_helpers.cjs');
 
@@ -37,6 +38,71 @@ test('GitLab config accepts full project namespaces and refuses the GitHub Actio
   assert.match(validateConfig({ ...cfg, forge: 'gitea' }).join('\n'), /forge must be/);
   assert.match(validateConfig({ ...cfg, forge: 'github' }).join('\n'), /owner\/name/);
   assert.match(validateConfig({ ...cfg, deploy: { ...cfg.deploy, mode: 'vps-actions' } }).join('\n'), /GitHub-only/);
+});
+
+test('GitLab alternate SSH uses gitlab.com for auth and API calls', () => {
+  const remote = parseRemote('ssh://git@altssh.gitlab.com:443/group/subgroup/repo.git');
+  const glab = { status(host) { assert.equal(host, 'gitlab.com'); return { authed: true }; } };
+  assert.equal(detectForge(remote, undefined, glab, true).forge, 'gitlab');
+  assert.deepEqual(gitLabProject(remote), { host: 'gitlab.com', endpoint: 'projects/group%2Fsubgroup%2Frepo/merge_requests' });
+});
+
+test('glab filters token keys before reading environment values', (t) => {
+  const w = h.makeWorld({ forge: 'gitlab' });
+  t.after(() => fs.rmSync(w.tmp, { recursive: true, force: true }));
+  Object.defineProperty(w.env, 'GITLAB_TOKEN', { enumerable: true, get() { assert.fail('token value was read'); } });
+  const env = process.env;
+  process.env = w.env;
+  try { assert.equal(glabClient('PARALLEL_PR_GLAB', w.repo).status('gitlab.example.invalid').authed, true); }
+  finally { process.env = env; }
+});
+
+test('GitLab reuses a duplicate MR reported as a message list with or without HTTP 409', (t) => {
+  const w = h.makeWorld({ forge: 'gitlab' });
+  t.after(() => fs.rmSync(w.tmp, { recursive: true, force: true }));
+  const branch = 'pr/duplicate';
+  const dir = h.newTask(w, 'duplicate');
+  h.git(dir, ['push', 'origin', branch]);
+  const env = process.env;
+  process.env = w.env;
+  try {
+    const forge = createForge(loadConfig(dir), dir);
+    const request = forge.createPr(branch, 'Title', 'Body');
+    assert.deepEqual(forge.createPr(branch, 'Duplicate', 'Body'), request);
+    w.env.FAKE_GLAB_NO_CONFLICT_STATUS = '1';
+    assert.deepEqual(forge.createPr(branch, 'Duplicate', 'Body'), request);
+  } finally { process.env = env; }
+  const { prs, calls } = h.ghState(w);
+  assert.equal(prs.length, 1);
+  assert.deepEqual(calls, ['mr create', 'mr list open', 'mr list open']);
+});
+
+test('GitLab waits for the exact pipeline SHA even when an older pipeline passed', (t) => {
+  const w = h.makeWorld({ forge: 'gitlab' });
+  t.after(() => fs.rmSync(w.tmp, { recursive: true, force: true }));
+  const branch = 'pr/pipeline';
+  const dir = h.newTask(w, 'pipeline');
+  h.git(dir, ['push', 'origin', branch]);
+  w.env.FAKE_PIPELINE_SHA = h.mainSha(w);
+  const env = process.env;
+  const now = Date.now;
+  const sleep = common.sleepSync;
+  let elapsed = 0;
+  process.env = w.env;
+  try {
+    const forge = createForge(loadConfig(dir), dir);
+    const { number, headSha } = forge.createPr(branch, 'Title', 'Body');
+    assert.notEqual(w.env.FAKE_PIPELINE_SHA, headSha);
+    Date.now = () => elapsed;
+    common.sleepSync = () => { elapsed += 60000; };
+    assert.throws(() => forge.waitChecks(number, headSha), /no GitLab pipeline reported for the tested source SHA/);
+    delete w.env.FAKE_PIPELINE_SHA;
+    assert.doesNotThrow(() => forge.waitChecks(number, headSha));
+  } finally {
+    Date.now = now;
+    common.sleepSync = sleep;
+    process.env = env;
+  }
 });
 
 test('GitLab merge refuses a moved source head and can merge the same MR once with the new SHA', (t) => {
@@ -72,12 +138,13 @@ test('GitLab merge refuses a moved source head and can merge the same MR once wi
   assert.notEqual(h.mainSha(w), next, 'the squash commit differs from the source head');
   assert.deepEqual(forge.listMerged(branch), [{ number, headSha: next }]);
   assert.equal(forge.findOpenPr(branch), undefined);
-  const retried = h.deliver(w, dir);
-  assert.equal(retried.status, 0, retried.stderr);
-  assert.match(retried.stderr, /MR 1 already merged/);
   const cleanup = h.node(w, 'cleanup.cjs', ['--dry-run']);
   assert.equal(cleanup.status, 0, cleanup.stderr);
   assert.match(cleanup.stdout, /would remove pr\/moved \(merged\)/);
+  const retried = h.deliver(w, dir);
+  assert.equal(retried.status, 0, retried.stderr);
+  assert.match(retried.stderr, /MR 1 already merged/);
+  assert.ok(!fs.existsSync(dir), 'delivery retry removes the worktree');
   const { prs, calls } = h.ghState(w);
   assert.equal(prs.length, 1);
   assert.equal(calls.filter((call) => call === 'mr merge').length, 2, 'one rejected call, one successful merge');

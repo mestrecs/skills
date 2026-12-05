@@ -318,7 +318,12 @@ function installGuard(argv) {
   const lockId = createHash('sha256').update(identity).digest('hex');
   const lock = path.join(os.tmpdir(), 'parallel-pr-guard-' + lockId + '.lock');
   const deadline = Date.now() + 8000;
-  while (!tryCreateLock(lock, {}, 0)) {
+  for (;;) {
+    try {
+      if (tryCreateLock(lock, {}, 0)) break;
+    } catch (error) {
+      throw new Error('could not install git guard (lock: ' + (error.code || 'acquisition failed') + ')');
+    }
     if (Date.now() >= deadline) throw new Error('git guard installation is busy. Retry --install-guard.');
     sleepSync(50);
   }

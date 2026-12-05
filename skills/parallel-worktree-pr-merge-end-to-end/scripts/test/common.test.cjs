@@ -40,6 +40,35 @@ test('tryAcquireSlot: respects the number of slots', () => {
   assert.strictEqual(c.tryAcquireSlot(dir, 2, {}, 0), null);
 });
 
+test('tryCreateLock: only one stale-lock contender enters the critical section', (t) => {
+  const dir = h.tmpDir('ppr-lock-race-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'merge.lock');
+  fs.writeFileSync(file, JSON.stringify({ pid: DEAD_PID, startedAt: Date.now() }));
+  const guard = file + '.update';
+  fs.mkdirSync(guard);
+  fs.writeFileSync(path.join(guard, DEAD_PID + '-crashed'), '');
+
+  // Pause the first contender just before removing the stale owner. The second
+  // must be excluded even though it would otherwise observe that same stale lock.
+  const unlink = fs.unlinkSync;
+  let competing;
+  fs.unlinkSync = (target) => {
+    if (target === file && competing === undefined) {
+      fs.unlinkSync = unlink;
+      competing = c.tryCreateLock(file, { contender: 'second' }, 0);
+    }
+    return unlink(target);
+  };
+  let acquired;
+  try { acquired = c.tryCreateLock(file, { contender: 'first' }, 0); }
+  finally { fs.unlinkSync = unlink; }
+  assert.deepStrictEqual([acquired, competing], [true, false]);
+  assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).contender, 'first');
+  c.releaseLock(file);
+  assert.strictEqual(c.tryCreateLock(file, {}, 0), true);
+});
+
 test('cleanEnv drops inherited git location variables', () => {
   const previous = process.env.GIT_DIR;
   process.env.GIT_DIR = '/nowhere';

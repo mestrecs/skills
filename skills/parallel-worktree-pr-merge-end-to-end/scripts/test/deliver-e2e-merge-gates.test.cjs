@@ -1,6 +1,9 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const { deliver } = require('../deliver.cjs');
 const h = require('./_helpers.cjs');
 
 for (const forge of ['github', 'gitlab']) {
@@ -26,14 +29,28 @@ for (const forge of ['github', 'gitlab']) {
     w.env.FAKE_CHECKS_FAIL = '1';
     const failed = h.deliver(w, dir, flags);
     assert.equal(failed.status, 4, failed.stderr);
-    assert.ok(!h.ghState(w).calls.includes(kind + ' merge'));
+    const beforeRetry = h.ghState(w).calls;
+    assert.ok(!beforeRetry.includes(kind + ' merge'));
+    const head = isGitLab ? h.git(dir, ['rev-parse', 'HEAD']) : null;
     delete w.env.FAKE_CHECKS_FAIL;
     if (!isGitLab) flags.push('--author-email', 'ci@users.noreply.github.com');
     const done = h.deliver(w, dir, flags);
     assert.equal(done.status, 0, done.stderr);
     const { calls, prs } = h.ghState(w);
-    const check = calls.lastIndexOf(isGitLab ? 'mr view' : 'pr checks');
-    assert.ok(check !== -1 && check < calls.indexOf(kind + ' merge'));
+    if (isGitLab) {
+      const merge = calls.indexOf('mr merge');
+      // mergePr also fetches the MR to confirm it is open. The CI check must precede that fetch.
+      const mergePreflight = calls.lastIndexOf('mr view', merge - 1);
+      assert.ok(
+        mergePreflight > beforeRetry.length &&
+          calls.slice(beforeRetry.length, mergePreflight).includes('PIPELINE ' + head + ' success'),
+        'retry checks a green pipeline for the exact head before merging',
+      );
+      assert.equal(calls[merge + 1], 'MATCH ' + head + ' HAVE ' + head);
+    } else {
+      const check = calls.lastIndexOf('pr checks');
+      assert.ok(check !== -1 && check < calls.indexOf(kind + ' merge'));
+    }
     assert.ok(calls.includes('SQUASH'));
     if (!isGitLab) assert.ok(calls.includes('AUTHOR ci@users.noreply.github.com'));
     assert.equal(prs.length, 1);
@@ -41,6 +58,69 @@ for (const forge of ['github', 'gitlab']) {
     assert.equal(calls.filter((call) => call === kind + ' merge').length, 1);
   });
 }
+
+test('e2e gitlab: a review-only commit must pass its own pipeline before merge', (t) => {
+  const w = h.makeWorld({ forge: 'gitlab' });
+  t.after(() => fs.rmSync(w.tmp, { recursive: true, force: true }));
+  const dir = h.newTask(w, 'verdict-pipeline', { 'secure/key.js': 'x\n' });
+  const base = h.mainSha(w);
+  const initial = h.git(dir, ['rev-parse', 'HEAD']);
+  w.env.FAKE_CHECKS_FAIL = '1';
+  const failed = h.deliver(w, dir);
+  assert.equal(failed.status, 4, failed.stderr);
+  assert.match(failed.stderr, /GitLab pipeline did not pass/);
+  const verdictHead = h.git(dir, ['rev-parse', 'HEAD']);
+  assert.notEqual(verdictHead, initial);
+  assert.equal(h.mainSha(w), base);
+  assert.equal(h.runs(w), 1);
+  assert.ok(!h.ghState(w).calls.includes('mr merge'));
+
+  delete w.env.FAKE_CHECKS_FAIL;
+  const done = h.deliver(w, dir, ['--wait-for-checks']);
+  assert.equal(done.status, 0, done.stderr);
+  assert.deepEqual(h.ghState(w).prs.map((mr) => mr.sha), [verdictHead]);
+});
+
+test('e2e gitlab: a lost squash merge response resumes deploy, health, and cleanup once', async (t) => {
+  const url = 'https://health.example.invalid';
+  const w = h.makeWorld({ forge: 'gitlab', deploy: { mode: 'command', healthUrl: url,
+    command: 'node -e "require(\'fs\').appendFileSync(require(\'path\').join(process.env.PARALLEL_PR_HOME, \'deployed\'), \'ok\')"' } });
+  t.after(() => fs.rmSync(w.tmp, { recursive: true, force: true }));
+  const dir = h.newTask(w, 'resume-deploy');
+  const source = h.git(dir, ['rev-parse', 'HEAD']);
+  const marker = path.join(w.home, 'deployed');
+  w.env.FAKE_GLAB_DROP_MERGE_RESPONSE = '1';
+  const interrupted = h.deliver(w, dir, ['--squash']);
+  assert.equal(interrupted.status, 4, interrupted.stderr);
+  assert.ok(!fs.existsSync(marker));
+  assert.ok(fs.existsSync(dir));
+  const landed = h.mainSha(w);
+  assert.notEqual(landed, source);
+  assert.equal(h.ghState(w).prs[0].mergeSha, landed);
+
+  const originalFetch = globalThis.fetch;
+  const env = process.env;
+  const healthChecks = [];
+  process.env = w.env;
+  globalThis.fetch = async (requested) => {
+    healthChecks.push({ requested, hasWorktree: fs.existsSync(dir), deployed: fs.existsSync(marker) });
+    return { status: 200 };
+  };
+  try {
+    assert.equal(await deliver(['--dir', dir, '--body', path.join(w.tmp, 'body.md'), '--squash']), 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    process.env = env;
+  }
+  assert.deepEqual(healthChecks, [{ requested: url, hasWorktree: true, deployed: true }]);
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'ok');
+  assert.ok(!fs.existsSync(dir));
+  const { prs, calls } = h.ghState(w);
+  assert.equal(prs.length, 1);
+  assert.equal(calls.filter((call) => call === 'mr merge').length, 1);
+  assert.deepEqual(calls.slice(-2), ['mr list merged', 'mr view']);
+  assert.equal(h.mainSha(w), landed);
+});
 
 test('e2e: reviewer fix commit means the suite runs again before merge', () => {
   const w = h.makeWorld();

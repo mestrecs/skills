@@ -7,6 +7,33 @@ const path = require('path');
 const { execFileSync, spawnSync } = require('node:child_process');
 const cfgMod = require('../config.cjs');
 const detectMod = require('../detect.cjs');
+const forgeMod = require('../forge.cjs');
+
+test('GitHub PR view keeps the native 128 MiB buffer and original auth output', () => {
+  const cp = require('node:child_process');
+  const spawn = cp.spawnSync;
+  const previous = process.env.ENGINE_SWITCH_GH;
+  const auth = 'To get started with GitHub CLI, please run: gh auth login';
+  delete process.env.ENGINE_SWITCH_GH;
+  cp.spawnSync = (bin, args, opts) => {
+    if (bin === 'where.exe') return { status: 0, stdout: args[0] + '.exe\n' };
+    if (/^git(?:\.exe)?$/.test(bin)) return { status: 0, stdout: 'git@github.com:owner/repo.git\n' };
+    assert.match(bin, /^gh(?:\.exe)?$/);
+    if (args[0] === '--version') return { status: 0, stdout: 'gh version 2.1.0', stderr: '' };
+    if (args[0] === 'auth') return { status: 1, stderr: auth };
+    assert.deepEqual(args.slice(0, 3), ['pr', 'view', '10']);
+    assert.equal(opts.maxBuffer, 128 * 1024 * 1024);
+    return { status: 1, stderr: '\n' + auth + '\n' };
+  };
+  try {
+    const forge = forgeMod.createForge(process.cwd(), 'github', 'owner/repo');
+    assert.throws(() => forge.viewPr(10), { message: auth });
+    assert.deepEqual(forgeMod.detect(process.cwd(), 'github').gh, { installed: true, version: '2.1.0', authed: false });
+  } finally {
+    cp.spawnSync = spawn;
+    if (previous !== undefined) process.env.ENGINE_SWITCH_GH = previous;
+  }
+});
 
 test('defaults and example config are valid', () => {
   assert.deepStrictEqual(cfgMod.validateConfig(cfgMod.DEFAULTS), []);

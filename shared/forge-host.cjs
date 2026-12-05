@@ -27,7 +27,8 @@ function parseRemote(value) {
   }
   repo = repo.replace(/\/$/, '').replace(/\.git$/, '');
   if (!/^[a-z\d][a-z\d.-]*(?::\d+)?$/i.test(host) || !validGitLabRepo(repo)) return null;
-  return { host: host.toLowerCase(), repo };
+  host = host.toLowerCase();
+  return { host: host === 'altssh.gitlab.com' ? 'gitlab.com' : host, repo };
 }
 
 function parseUrl(value) {
@@ -57,7 +58,10 @@ const GLAB_OVERRIDES = /^(GITLAB_(?:HOST|API_HOST|SSH_HOST|URI|URL|REPO|TOKEN|AC
 
 function glabClient(stubKey, cwd) {
   function run(args, host, input) {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !GLAB_OVERRIDES.test(k)));
+    const env = Object.create(null);
+    for (const key of Object.keys(process.env)) {
+      if (!GLAB_OVERRIDES.test(key)) env[key] = process.env[key];
+    }
     // glab 1.58 initializes its HTTP client before using api's --hostname.
     if (host) env.GITLAB_HOST = host;
     env.NO_COLOR = '1';
@@ -96,6 +100,7 @@ function glabClient(stubKey, cwd) {
         // Server and CLI output can include credentials, request payloads, or URLs.
         const error = new Error('glab API request failed on ' + host + (code ? ' (HTTP ' + code + ')' : ''));
         error.httpStatus = Number(code);
+        error.alreadyExists = /\balready exists\b/i.test(output);
         throw error;
       }
       try { return JSON.parse(r.stdout); } catch (_) { throw new Error('invalid JSON from glab API'); }

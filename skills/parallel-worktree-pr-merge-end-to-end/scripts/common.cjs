@@ -105,9 +105,57 @@ function isStaleLock(info, ctx) {
   return false;
 }
 
-// Atomic create (flag wx). Removes a stale lock and retries. true = we own it now.
+function removeLockUpdate(dir, owner) {
+  if (owner) fs.rmSync(path.join(dir, owner), { force: true });
+  try { fs.rmdirSync(dir); } catch (e) {
+    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(e.code)) throw e;
+  }
+}
+
+// Publish the update guard with its unique owner file already inside. A stale
+// observer can only unlink that owner, and rmdir cannot remove a new guard.
+function tryLockUpdate(file) {
+  const dir = file + '.update';
+  const candidate = fs.mkdtempSync(dir + '-');
+  const owner = process.pid + '-' + candidate.slice(dir.length + 1);
+  let published = false;
+  let renameError;
+  try {
+    fs.writeFileSync(path.join(candidate, owner), '');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        fs.renameSync(candidate, dir);
+        published = true;
+        return () => removeLockUpdate(dir, owner);
+      } catch (e) {
+        if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(e.code)) throw e;
+        renameError = e;
+      }
+      let current;
+      try { [current] = fs.readdirSync(dir); } catch (e) {
+        if (e.code !== 'ENOENT') throw e;
+        continue;
+      }
+      if (current && pidAlive(Number(current.split('-')[0]))) return null;
+      removeLockUpdate(dir, current);
+    }
+    // A Windows permission error can signal a collision. Only a live owner
+    // confirms contention, so preserve the rename error if retries found none.
+    throw renameError;
+  } finally {
+    if (!published) removeLockUpdate(candidate, owner);
+  }
+}
+
+// Serialize the whole inspect/remove/create sequence with release.
 function tryCreateLock(file, meta, stuckMs) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
+  const finish = tryLockUpdate(file);
+  if (!finish) return false;
+  try { return createLock(file, meta, stuckMs); } finally { finish(); }
+}
+
+function createLock(file, meta, stuckMs) {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const fd = fs.openSync(file, 'wx');
@@ -121,12 +169,15 @@ function tryCreateLock(file, meta, stuckMs) {
       try {
         age = Date.now() - fs.statSync(file).mtimeMs;
         info = JSON.parse(fs.readFileSync(file, 'utf8'));
-      } catch (_) {
-        if (!fs.existsSync(file)) continue;
+      } catch (error) {
+        if (error.code === 'ENOENT') continue;
+        if (!(error instanceof SyntaxError)) throw error;
       }
       const alive = info ? pidAlive(info.pid) : false;
       if (isStaleLock(info, { now: Date.now(), stuckMs: stuckMs || 0, alive, fileAgeMs: age })) {
-        try { fs.unlinkSync(file); } catch (_) { /* someone else removed it */ }
+        try { fs.unlinkSync(file); } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
         continue;
       }
       return false;
@@ -137,8 +188,12 @@ function tryCreateLock(file, meta, stuckMs) {
 
 function releaseLock(file) {
   try {
-    const info = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (info.pid === process.pid) fs.unlinkSync(file);
+    let finish;
+    while (!(finish = tryLockUpdate(file))) sleepSync(10);
+    try {
+      const info = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (info.pid === process.pid) fs.unlinkSync(file);
+    } finally { finish(); }
   } catch (_) { /* already gone */ }
 }
 
