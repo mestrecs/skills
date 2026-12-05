@@ -3,3 +3,4 @@
 /skills/*/scripts/cli-process.cjs text eol=lf
 /skills/*/scripts/engine-switch.cjs text eol=lf
 /skills/*/scripts/review-round.cjs text eol=lf
+/skills/*/scripts/forge-host.cjs text eol=lf
