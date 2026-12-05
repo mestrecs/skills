@@ -22,7 +22,7 @@ test('parseWorktreeList', () => {
 
 test('new: worktree outside the repo, branch pr/<slug>, dependencies linked', () => {
   const w = h.makeWorld();
-  const r = h.node('worktree.cjs', ['new', 'My First Task'], w.repo);
+  const r = h.node(w, 'worktree.cjs', ['new', 'My First Task']);
   assert.strictEqual(r.status, 0, r.stderr);
   const dir = r.stdout.trim();
   assert.strictEqual(path.basename(dir), 'my-first-task');
@@ -30,8 +30,8 @@ test('new: worktree outside the repo, branch pr/<slug>, dependencies linked', ()
   assert.strictEqual(h.git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']), 'pr/my-first-task');
   assert.ok(fs.lstatSync(path.join(dir, 'node_modules')).isSymbolicLink(), 'node_modules is a link');
   assert.strictEqual(fs.readFileSync(path.join(dir, 'node_modules', 'dep.txt'), 'utf8'), 'dependency\n');
-  assert.notStrictEqual(h.node('worktree.cjs', ['new', 'My First Task'], w.repo).status, 0, 'same slug twice is refused');
-  assert.notStrictEqual(h.node('worktree.cjs', ['new', '***'], w.repo).status, 0, 'empty slug is refused');
+  assert.notStrictEqual(h.node(w, 'worktree.cjs', ['new', 'My First Task']).status, 0, 'same slug twice is refused');
+  assert.notStrictEqual(h.node(w, 'worktree.cjs', ['new', '***']).status, 0, 'empty slug is refused');
 });
 
 test('remove: unlinks the dependency WITHOUT following it, the main checkout keeps its files', () => {
@@ -40,9 +40,9 @@ test('remove: unlinks the dependency WITHOUT following it, the main checkout kee
   fs.mkdirSync(path.join(dir, 'pkg'));
   // a second, nested link made by some tool inside the worktree
   fs.symlinkSync(path.join(w.repo, 'node_modules'), path.join(dir, 'pkg', 'nested'), process.platform === 'win32' ? 'junction' : 'dir');
-  const list = h.node('worktree.cjs', ['list'], w.repo);
+  const list = h.node(w, 'worktree.cjs', ['list']);
   assert.match(list.stdout, /pr\/to-remove/);
-  const r = h.node('worktree.cjs', ['remove', 'to-remove', '--delete-branch'], w.repo);
+  const r = h.node(w, 'worktree.cjs', ['remove', 'to-remove', '--delete-branch']);
   assert.strictEqual(r.status, 0, r.stderr);
   assert.ok(!fs.existsSync(dir), 'worktree folder is gone');
   assert.strictEqual(fs.readFileSync(path.join(w.repo, 'node_modules', 'dep.txt'), 'utf8'), 'dependency\n', 'target of the links is untouched');

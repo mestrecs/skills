@@ -41,12 +41,14 @@ test('tryAcquireSlot: respects the number of slots', () => {
 });
 
 test('cleanEnv drops inherited git location variables', () => {
+  const previous = process.env.GIT_DIR;
   process.env.GIT_DIR = '/nowhere';
   try {
     assert.strictEqual(c.cleanEnv().GIT_DIR, undefined);
     assert.strictEqual(c.cleanEnv({ A: '1' }).A, '1');
   } finally {
-    delete process.env.GIT_DIR;
+    if (previous === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = previous;
   }
 });
 

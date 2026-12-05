@@ -5,14 +5,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const cp = require('child_process');
+const { cleanEnv } = require('../common.cjs');
 
-// Never let an inherited git location leak into a test (it would write into a real repo).
-for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR']) delete process.env[k];
-Object.assign(process.env, {
+const GIT_ENV = {
   GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com',
   GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com',
-  GIT_TERMINAL_PROMPT: '0', PARALLEL_PR_POLL_MS: '50',
-});
+  GIT_TERMINAL_PROMPT: '0',
+};
 
 const SCRIPTS = path.resolve(__dirname, '..');
 
@@ -69,7 +68,8 @@ console.log('Looked at the diff.\\nVERDICT: ' + v);
 `;
 
 function git(cwd, args) {
-  const r = cp.spawnSync('git', args, { cwd, encoding: 'utf8' });
+  const r = cp.spawnSync('git', args, { cwd, encoding: 'utf8', env: cleanEnv(GIT_ENV) });
+  if (r.error) throw r.error;
   if (r.status !== 0) throw new Error('git ' + args.join(' ') + ': ' + r.stderr);
   return r.stdout.trim();
 }
@@ -85,8 +85,9 @@ function makeWorld(overrides) {
   const repo = path.join(tmp, 'widgets');
   const home = path.join(tmp, 'home');
   fs.mkdirSync(home);
-  cp.execFileSync('git', ['init', '--bare', '-b', 'main', origin], { stdio: 'ignore' });
-  cp.execFileSync('git', ['clone', origin, repo], { stdio: 'ignore' });
+  git(tmp, ['init', '--bare', '-b', 'main', origin]);
+  // Older Git versions fall back to init.defaultBranch when cloning an empty origin.
+  git(tmp, ['-c', 'init.defaultBranch=main', 'clone', origin, repo]);
   const cfg = Object.assign({
     version: 1, repo: 'acme/widgets', baseBranch: 'main', testCommand: 'node check.cjs',
     linkDependencies: ['node_modules'], review: { requiredFor: 'critical', criticalPaths: ['secure/**'], engines: ['claude'], maxParallel: 2 },
@@ -95,7 +96,6 @@ function makeWorld(overrides) {
   fs.writeFileSync(path.join(repo, 'check.cjs'), "const fs=require('fs');process.exit(fs.existsSync('FAIL')?1:0);\n");
   fs.writeFileSync(path.join(repo, 'a.txt'), 'one\n');
   fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules\n');
-  git(repo, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
   git(repo, ['add', '.parallel-pr.json', 'check.cjs', 'a.txt', '.gitignore']);
   git(repo, ['commit', '-m', 'seed']);
   git(repo, ['push', '-u', 'origin', 'main']);
@@ -108,24 +108,26 @@ function makeWorld(overrides) {
   fs.writeFileSync(engine, FAKE_ENGINE);
   const missing = path.join(tmp, 'does-not-exist.cjs');
   const state = path.join(tmp, 'gh-state.json');
-  Object.assign(process.env, {
+  const env = cleanEnv({
+    ...GIT_ENV, PARALLEL_PR_POLL_MS: '50',
     PARALLEL_PR_HOME: home, PARALLEL_PR_GH: ghStub, FAKE_GH_STATE: state, FAKE_ORIGIN: origin,
     PARALLEL_PR_BIN_CLAUDE: engine, PARALLEL_PR_BIN_CODEX: missing, PARALLEL_PR_BIN_GEMINI: missing,
     FAKE_ENGINE_VERDICT: 'APPROVE',
   });
-  delete process.env.FAKE_ENGINE_FIX;
-  delete process.env.FAKE_ENGINE_PROMPT;
-  delete process.env.FAKE_CHECKS_FAIL;
-  return { tmp, origin, repo, home, state, engine, missing, wtRoot: path.join(tmp, 'widgets-wt') };
+  delete env.FAKE_ENGINE_FIX;
+  delete env.FAKE_ENGINE_PROMPT;
+  delete env.FAKE_CHECKS_FAIL;
+  return { tmp, origin, repo, home, state, engine, missing, env, wtRoot: path.join(tmp, 'widgets-wt') };
 }
 
-function node(script, args, cwd) {
-  const r = cp.spawnSync(process.execPath, [path.join(SCRIPTS, script)].concat(args), { cwd, encoding: 'utf8', env: process.env });
+function node(w, script, args, cwd = w.repo) {
+  const r = cp.spawnSync(process.execPath, [path.join(SCRIPTS, script)].concat(args), { cwd, encoding: 'utf8', env: w.env });
+  if (r.error) throw r.error;
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
 function newTask(w, slug, files) {
-  const r = node('worktree.cjs', ['new', slug], w.repo);
+  const r = node(w, 'worktree.cjs', ['new', slug]);
   if (r.status !== 0) throw new Error('worktree new failed: ' + r.stderr);
   const dir = r.stdout.trim();
   const names = [];
@@ -142,8 +144,14 @@ function newTask(w, slug, files) {
 function deliver(w, dir, extra) {
   const body = path.join(w.tmp, 'body.md');
   fs.writeFileSync(body, 'What and why.\n');
-  return node('deliver.cjs', ['--dir', dir, '--body', body, '--max-wait', '1'].concat(extra || []), w.repo);
+  return node(w, 'deliver.cjs', ['--dir', dir, '--body', body, '--max-wait', '1'].concat(extra || []));
 }
+
+const mainSha = (w) => git(w.origin, ['rev-parse', 'refs/heads/main']);
+const runs = (w) => {
+  const f = path.join(w.home, 'queue.jsonl');
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.event === 'ran').length : 0;
+};
 
 function originFiles(w, ref) {
   return git(w.origin, ['ls-tree', '-r', '--name-only', ref || 'main']).split(/\r?\n/);
@@ -153,4 +161,4 @@ function ghState(w) {
   return fs.existsSync(w.state) ? JSON.parse(fs.readFileSync(w.state, 'utf8')) : { prs: [], calls: [] };
 }
 
-module.exports = { SCRIPTS, git, tmpDir, makeWorld, node, newTask, deliver, originFiles, ghState };
+module.exports = { SCRIPTS, git, tmpDir, makeWorld, node, newTask, deliver, mainSha, runs, originFiles, ghState };
