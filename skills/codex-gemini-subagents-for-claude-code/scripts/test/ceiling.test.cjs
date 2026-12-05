@@ -67,7 +67,8 @@ test('quota detector requires provider error language', () => {
     'ERROR: Your workspace is out of credits. Add credits to continue.', 'Your credit balance is too low']) {
     assert.equal(ceil.looksLikeQuotaError(message), true);
   }
-  for (const message of ['line 429', 'quota configuration', 'about the usage limit', 'rate limit settings', 'buy more credits']) {
+  for (const message of ['line 429', 'quota configuration', 'about the usage limit', 'rate limit settings', 'buy more credits',
+    "ENOENT: no such file or directory, open 'insufficient credits.md'", 'docs/out of credits.md']) {
     assert.equal(ceil.looksLikeQuotaError(message), false);
   }
 });

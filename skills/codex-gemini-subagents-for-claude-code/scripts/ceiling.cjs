@@ -12,7 +12,7 @@ const QUOTA_MAX_AGE_MS = 15 * 60 * 1000;
 const CEILING_VALID_MS = 30 * 60 * 1000;
 const CODEX_ACCOUNTS_EXHAUSTED = 'all configured codex accounts are at their quota ceiling';
 // Match provider failure language, not a bare "quota" or an arbitrary number.
-const QUOTA_ERROR_RE = /\b(?:insufficient_quota|resource_exhausted|rate_limit_exceeded|usage_limit_reached|too many requests|(?:workspace|account|organization) is out of credits|(?:credit balance is too low|insufficient credits)|(?:rate[ -]?limit|quota|usage limit|capacity) (?:has been |is )?(?:reached|exceeded|exhausted)|(?:hit|exceeded|reached) (?:your |the |a )?(?:usage limit|rate limit|quota)|(?:http(?: error)?|status(?: code)?|error code)\s*[:=]?\s*429)\b/i;
+const QUOTA_ERROR_RE = /\b(?:insufficient_quota|resource_exhausted|rate_limit_exceeded|usage_limit_reached|too many requests|your (?:workspace|account|organization) is out of credits|your credit balance is too low|(?:rate[ -]?limit|quota|usage limit|capacity) (?:has been |is )?(?:reached|exceeded|exhausted)|(?:hit|exceeded|reached) (?:your |the |a )?(?:usage limit|rate limit|quota)|(?:http(?: error)?|status(?: code)?|error code)\s*[:=]?\s*429)\b/i;
 
 function normalizeEngine(engine) {
   const m = String(engine || '').trim().toLowerCase();
