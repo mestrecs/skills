@@ -163,7 +163,7 @@ test('--recommended --write creates and overlays config with stable bytes', (t) 
   assert.strictEqual(fs.readFileSync(configFile, 'utf8'), before);
   fs.unlinkSync(staged);
 
-  assert.strictEqual(write(), configFile);
+  assert.strictEqual(real(write()), real(configFile));
   const saved = fs.readFileSync(configFile);
   assert.strictEqual(saved.toString('utf8'), preview.stdout);
   assert.deepStrictEqual(previewConfig, cfgMod.mergeDeep(cfgMod.DEFAULTS, {
