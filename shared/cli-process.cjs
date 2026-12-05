@@ -54,44 +54,29 @@ function killTree(child) {
   } catch (_) {}
 }
 
-function sleepSync(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
-function liveSlots(dir) {
-  return fs.readdirSync(dir).filter((name) => {
-    if (!/^[1-9]\d*$/.test(name)) return false;
-    try {
-      process.kill(Number(name), 0);
-      return true;
-    } catch (err) {
-      if (err.code !== 'ESRCH') return true;
-      try { fs.rmdirSync(path.join(dir, name)); } catch (_) {}
-      return false;
-    }
-  });
-}
-
 // Reserve before counting so overlapping starts cannot both claim the last slot.
-// Two starts that collide on the last slot both back off for a random moment and try
-// again, so one of them gets it instead of both being refused.
-function reserveHelper(dir, limit, { attempts = 6, backoff = () => sleepSync(50 + Math.floor(Math.random() * 250)) } = {}) {
+function reserveHelper(dir, limit) {
   fs.mkdirSync(dir, { recursive: true });
   const slot = path.join(dir, String(process.pid));
+  fs.mkdirSync(slot);
   const release = () => { try { fs.rmdirSync(slot); } catch (_) {} };
-  for (let attempt = 1; ; attempt++) {
-    fs.mkdirSync(slot, { recursive: true });
-    let live;
-    try {
-      live = liveSlots(dir);
-    } catch (err) {
-      release();
-      throw err;
-    }
+  try {
+    const live = fs.readdirSync(dir).filter((name) => {
+      if (!/^[1-9]\\d*$/.test(name)) return false;
+      try {
+        process.kill(Number(name), 0);
+        return true;
+      } catch (err) {
+        if (err.code !== 'ESRCH') return true;
+        try { fs.rmdirSync(path.join(dir, name)); } catch (_) {}
+        return false;
+      }
+    });
     if (live.length <= limit) return release;
+    throw new Error('all helper slots are occupied (limit ' + limit + ')');
+  } catch (err) {
     release();
-    if (attempt >= attempts) throw new Error('all helper slots are occupied (limit ' + limit + ')');
-    backoff(attempt);
+    throw err;
   }
 }
 
