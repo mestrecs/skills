@@ -20,7 +20,7 @@ const META = /[\s;&|<>()]/;
 
 // Keep argument boundaries (including quoted paths/refspecs), but only split at
 // unquoted shell operators. Skip heredoc bodies when their command line ends.
-function* commands(source, windows) {
+function* commands(source, powershell) {
   let i = 0;
 
   function* scan(group) {
@@ -29,18 +29,23 @@ function* commands(source, windows) {
     let started = false;
     let quote = '';
     let redirection = false;
+    let heredocTabs = null;
     const heredocs = [];
     function finishWord() {
-      if (started && !redirection) words.push(word);
-      if (started) redirection = false;
+      if (started) {
+        if (heredocTabs !== null) heredocs.push({ end: word, tabs: heredocTabs });
+        else if (!redirection) words.push(word);
+        redirection = false;
+        heredocTabs = null;
+      }
       started = false;
       word = '';
     }
     for (; i < source.length; i++) {
       const c = source[i];
       const next = source[i + 1];
-      if ((c === '\\' && quote !== "'" && (!windows || next === '\n' || next === '\r')) ||
-          (c === '`' && windows && quote !== "'")) {
+      if ((c === '\\' && quote !== "'" && (!powershell || heredocTabs !== null || next === '\n' || next === '\r')) ||
+          (c === '`' && powershell && quote !== "'" && heredocTabs === null)) {
         if (next === '\n' || (next === '\r' && source[i + 2] === '\n')) {
           i += next === '\r' ? 2 : 1;
           continue;
@@ -52,7 +57,7 @@ function* commands(source, windows) {
           continue;
         }
       }
-      if (c === '$' && next === '(' && quote !== "'") {
+      if (c === '$' && next === '(' && quote !== "'" && heredocTabs === null) {
         started = true;
         word += '$()';
         i += 2;
@@ -62,14 +67,14 @@ function* commands(source, windows) {
         continue;
       }
       if (quote) {
-        if (c === quote && windows && next === quote) {
+        if (c === quote && powershell && heredocTabs === null && next === quote) {
           word += c;
           i++;
         } else if (c === quote) quote = '';
         else word += c;
         continue;
       }
-      if (windows && c === '@' && (next === '"' || next === "'")) {
+      if (powershell && heredocTabs === null && c === '@' && (next === '"' || next === "'")) {
         const opening = /^[ \t]*\r?\n/.exec(source.slice(i + 2));
         if (opening) {
           const body = i + 2 + opening[0].length;
@@ -94,16 +99,15 @@ function* commands(source, windows) {
         continue;
       }
       if (c === '<' || c === '>') {
-        const heredoc = /^<<(-?)[ \t]*(?:'([^'\r\n]+)'|"([^"\r\n]+)"|\\?([^\s;&|<>()]+))/
-          .exec(source.slice(i));
-        if (started && /^\d+$/.test(word)) started = false;
+        if (started && heredocTabs === null && /^\d+$/.test(word)) started = false;
         finishWord();
-        if (heredoc) {
-          heredocs.push({ end: heredoc[2] ?? heredoc[3] ?? heredoc[4], tabs: heredoc[1] === '-' });
-          i += heredoc[0].length - 1;
-        } else {
-          redirection = true;
-          if (next === c || next === '&') i++;
+        redirection = true;
+        heredocTabs = null;
+        if (c === '<' && next === '<' && source[i + 2] !== '<') {
+          heredocTabs = source[i + 2] === '-';
+          i += heredocTabs ? 2 : 1;
+        } else if (next === c || next === '&') {
+          i++;
         }
         continue;
       }
@@ -114,6 +118,7 @@ function* commands(source, windows) {
           if (words.length) yield { words, operator: '' };
           words = [];
           redirection = false;
+          heredocTabs = null;
           if (c === '(') {
             i++;
             yield { boundary: '(' };
@@ -123,11 +128,12 @@ function* commands(source, windows) {
           continue;
         }
         // PowerShell uses a leading & to invoke a quoted executable path.
-        if (c === '&' && windows && !words.length && next !== '&') continue;
+        if (c === '&' && powershell && !words.length && next !== '&') continue;
         const operator = (c === '&' || c === '|') && next === c ? c + source[++i] : c;
         if (words.length) yield { words, operator };
         words = [];
         redirection = false;
+        heredocTabs = null;
         if (c === '\n') {
           for (const { end, tabs } of heredocs.splice(0)) {
             while (i + 1 < source.length) {
@@ -216,7 +222,8 @@ function configValues(output) {
     const split = entry.indexOf('\n');
     const key = split === -1 ? entry : entry.slice(0, split).replace(/\r$/, '');
     if (!config.has(key)) config.set(key, []);
-    config.get(key).push(split === -1 ? '' : entry.slice(split + 1));
+    // A valueless mirror setting is true, while an explicitly empty value is false.
+    config.get(key).push(split === -1 ? (/^remote\..+\.mirror$/.test(key) ? 'true' : '') : entry.slice(split + 1));
   }
   return config;
 }
@@ -242,7 +249,6 @@ function targetsBase(options, positional, base, query) {
   const isBaseDestination = (ref) => isBase(ref) || ref === 'heads/' + base;
   const hasBase = () => Boolean(query('rev-parse', '--verify', '--quiet', baseRef));
   if (options.has('--mirror')) return true;
-  if (options.has('--all') || options.has('--branches')) return hasBase();
 
   let head;
   const current = () => {
@@ -266,7 +272,27 @@ function targetsBase(options, positional, base, query) {
     return spec === 'HEAD' ? current() === baseRef : isBase(spec);
   };
 
-  const refspecs = positional.slice(options.has('--repo') ? 0 : 1);
+  const output = query('config', '-l', '-z');
+  if (output === null) return false;
+  const config = configValues(output);
+  const values = (key) => config.get(key) ?? [];
+  const setting = (key) => values(key).at(-1);
+  const tracking = (name) => values('branch.' + name + '.merge');
+  const pushDefault = setting('push.default')?.toLowerCase();
+  const upstream = pushDefault === 'upstream' || pushDefault === 'tracking';
+  let remote = positional[0] ?? options.get('--repo');
+  if (!remote) {
+    const remotes = new Set([...config.keys()].flatMap((key) => /^remote\.(.+)\.[^.]+$/.exec(key)?.[1] ?? []));
+    const branch = branchName();
+    remote = (branch && setting('branch.' + branch + '.pushremote')) || setting('remote.pushdefault') ||
+      (branch && setting('branch.' + branch + '.remote')) || (remotes.size === 1 ? [...remotes][0] : 'origin');
+  }
+  const mirror = setting('remote.' + remote + '.mirror');
+  const numericMirror = /^[+-]?(0x[\da-f]+|0[0-7]*|[1-9]\d*)[kmg]?$/i.exec(mirror);
+  if (/^(?:true|yes|on)$/i.test(mirror) || (numericMirror && Number(numericMirror[1]))) return true;
+  if (options.has('--all') || options.has('--branches')) return hasBase();
+
+  const refspecs = positional.slice(1);
   const deleting = options.has('--delete') || options.has('d');
   const unmapped = [];
   for (let i = 0; i < refspecs.length; i++) {
@@ -280,21 +306,6 @@ function targetsBase(options, positional, base, query) {
   }
   if (!unmapped.length && (refspecs.length || options.has('--tags') || deleting)) return false;
 
-  const output = query('config', '-l', '-z');
-  if (output === null) return true; // An implicit destination could be the base.
-  const config = configValues(output);
-  const values = (key) => config.get(key) ?? [];
-  const setting = (key) => values(key).at(-1);
-  const tracking = (name) => values('branch.' + name + '.merge');
-  const pushDefault = setting('push.default')?.toLowerCase();
-  const upstream = pushDefault === 'upstream' || pushDefault === 'tracking';
-  let remote = options.get('--repo') || positional[0];
-  if (!remote) {
-    const remotes = new Set([...config.keys()].flatMap((key) => /^remote\.(.+)\.[^.]+$/.exec(key)?.[1] ?? []));
-    const branch = branchName();
-    remote = (branch && setting('branch.' + branch + '.pushremote')) || setting('remote.pushdefault') ||
-      (branch && setting('branch.' + branch + '.remote')) || (remotes.size === 1 ? [...remotes][0] : 'origin');
-  }
   const configured = values('remote.' + remote + '.push');
   if (unmapped.length) {
     if (!configured.length && !upstream) return unmapped.some(destination);
@@ -302,11 +313,9 @@ function targetsBase(options, positional, base, query) {
     // Git maps plain sources that uniquely identify a local ref. Use the first
     // matching destination, with branch.*.merge as the upstream-mode fallback.
     const refs = query('for-each-ref', '--format=%(refname)')?.split(/\r?\n/);
+    if (!refs) return false;
     const complex = configured.some((spec) => spec.startsWith('^'));
     return unmapped.some((ref) => {
-      if (!refs) return destination(ref) || configured.some(destination) || (upstream && [...config].some(
-        ([key, merges]) => /^branch\..+\.merge$/.test(key) && merges.some(isBase),
-      ));
       const source = matchingLocalRef(ref, refs);
       if (!source) return destination(ref);
       for (const spec of configured) {
@@ -344,6 +353,8 @@ function targetsBase(options, positional, base, query) {
 
 function gitOut(cwd, args) {
   const result = git(cwd, args, { timeout: 2000 });
+  // Quiet ref probes report an absent ref or a detached HEAD as a status-1 miss.
+  if (result.status === 1 && !result.error && !result.stderr && args.includes('--quiet')) return '';
   return result.status === 0 ? result.stdout.trimEnd() : null;
 }
 
@@ -411,27 +422,45 @@ function decide(input, { windows, gitOut: runGit, readConfig: getConfig, isDirec
   const workdir = [args.workdir, args.dir_path, args.directory].find((dir) => typeof dir === 'string');
   let cwd = path.resolve(input.cwd, workdir || '.');
   let previousOperator = '';
+  let locations = [];
   const directories = [];
   const repos = new Map();
-  for (const { words, operator, boundary } of commands(args.command, windows)) {
+  const powershell = windows && tool !== 'bash';
+  for (const { words, operator, boundary } of commands(args.command, powershell)) {
     if (boundary === '(') {
-      directories.push({ cwd, previousOperator });
+      directories.push({ cwd, previousOperator, locations });
+      locations = locations.slice();
       previousOperator = '';
       continue;
     }
     if (boundary === ')') {
-      ({ cwd, previousOperator } = directories.pop());
+      ({ cwd, previousOperator, locations } = directories.pop());
       continue;
     }
     const piped = previousOperator === '|' || operator === '|';
     previousOperator = operator;
     const name = executable(words[0], windows);
-    if (name === 'cd' || (windows && /^(?:set-location|sl|pushd|push-location)$/.test(name))) {
+    const pushLocation = name === 'pushd' || (windows && name === 'push-location');
+    if (name === 'popd' || (windows && name === 'pop-location')) {
+      if (!piped && operator !== '&' && locations.length) cwd = locations.pop();
+      continue;
+    }
+    if (pushLocation || name === 'cd' || (windows && /^(?:set-location|sl)$/.test(name))) {
       const flag = words[1] ?? '';
       const dir = words[flag === '--' || (windows && /^-(?:literalpath|path)$/i.test(flag)) ? 2 : 1];
-      if (dir && !piped && operator !== '&') {
-        const target = path.resolve(cwd, dir);
-        if (isDirectory(target)) cwd = target;
+      if (!piped && operator !== '&') {
+        if (dir) {
+          const target = path.resolve(cwd, dir);
+          if (isDirectory(target)) {
+            if (pushLocation) locations.push(cwd);
+            cwd = target;
+          }
+        } else if (powershell && pushLocation && !flag) locations.push(cwd);
+        else if (name === 'pushd' && !flag && locations.length) {
+          const target = locations.pop();
+          locations.push(cwd);
+          cwd = target;
+        }
       }
       continue;
     }
@@ -445,7 +474,14 @@ function decide(input, { windows, gitOut: runGit, readConfig: getConfig, isDirec
     const repo = repos.get(key);
     const config = repo && getConfig(repo);
     if (!config) continue;
-    const reason = denial(cmd.action, cmd.args, repo, config, (...args) => query(cmd.cwd, args));
+    let queryFailed = false;
+    const reason = denial(cmd.action, cmd.args, repo, config, (...args) => {
+      if (queryFailed) return null;
+      const output = query(cmd.cwd, args);
+      queryFailed = output === null;
+      return output;
+    });
+    if (queryFailed) return null;
     if (!reason) continue;
     if (gemini) return { decision: 'deny', reason };
     return { hookSpecificOutput: {

@@ -76,7 +76,7 @@ for (const tool of Object.keys(toolSettings)) {
   test(tool + ' denies pushes to the configured base, including forced refspecs', () => {
     for (const command of [
       'git push origin trunk', 'git push --force origin HEAD:trunk', 'git push origin +HEAD:refs/heads/trunk',
-      'git push origin "HEAD:refs/heads/trunk"', 'git push --repo=origin trunk',
+      'git push origin "HEAD:refs/heads/trunk"', 'git push --repo=origin upstream trunk',
       'git push -u origin feature HEAD:trunk', 'git push origin --delete trunk',
       'git -C "' + task + '" push --force origin refs/heads/trunk',
     ]) assertDenied(tool, decide(input(tool, command, task)), /base branch.*deliver\.cjs/, command);
@@ -123,7 +123,7 @@ for (const tool of Object.keys(toolSettings)) {
 
   test(tool + ' allows feature pushes, quoted data, and unconfigured repos', () => {
     for (const command of [
-      'git push origin feature', 'git push --force origin HEAD:feature',
+      'git push origin feature', 'git push --force origin HEAD:feature', 'git push --repo=origin trunk',
       'git push origin tag trunk', 'git push origin refs/tags/trunk',
       'git push -o --no-verify origin feature', 'git commit -- --no-verify',
       'git commit --message --no-verify', 'git commit -m "--no-verify"',
@@ -187,11 +187,31 @@ test('push reads effective config in one listing and honors command-line overrid
   assert.equal(decide(input('claude', allow, task)), null);
   assert.equal(decide(input('claude', 'git -c push.default=current -c push.default=nothing push origin', main)), null);
   assertDenied('claude', decide(input('claude', 'git -c push.default=nothing -c push.default=current push origin', main)), /base branch/);
+});
 
-  const unavailable = { ...guard.systemDeps, gitOut: (cwd, args) => args[0] === 'config'
-    ? null : guard.systemDeps.gitOut(cwd, args) };
-  assertDenied('claude', guard.decide(input('claude', 'git push origin feature', task), unavailable), /base branch/);
-  assert.equal(guard.decide(input('claude', 'git push origin HEAD:feature', task), unavailable), null);
+test('a failed Git query after finding the repo allows the command silently', () => {
+  for (const [query, command, cwd] of [
+    ['config', 'git push origin trunk', task],
+    ['symbolic-ref', 'git push origin', main],
+    ['for-each-ref', 'git -c remote.origin.push=refs/heads/feature:refs/heads/trunk push origin feature', task],
+    ['rev-parse', 'git push --all origin', task],
+    ['rev-parse', 'git push origin "refs/heads/topic-*:refs/heads/*" HEAD:trunk', task],
+  ]) {
+    const event = input('claude', command, cwd);
+    const unavailable = { ...guard.systemDeps, gitOut: (dir, args) =>
+      args.includes(query) && !args.includes('--show-toplevel') ? null : guard.systemDeps.gitOut(dir, args) };
+    assertDenied('claude', decide(event), /base branch/, command);
+    assert.equal(guard.decide(event, unavailable), null, query);
+  }
+
+  const result = spawnSync(process.execPath, [hookScript], {
+    encoding: 'utf8', input: JSON.stringify(input('claude', 'git push origin trunk', task)),
+    env: { ...process.env, GIT_CONFIG: path.join(tmp, 'missing-gitconfig') },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr, '');
 });
 
 test('push maps named local refs through the selected remote in config order', () => {
@@ -202,6 +222,7 @@ test('push maps named local refs through the selected remote in config order', (
   try {
     for (const command of [
       'git push origin feature', 'git push origin refs/heads/feature', 'git push origin', 'git push',
+      'git push --repo=elsewhere origin', 'git push --repo=origin',
       remotePush + 'refs/heads/feat*:refs/heads/t*k push Origin featrun',
       remotePush + 'refs/heads/feature:refs/heads/trunk -c remote.pushDefault=Origin push', // a lone word after push is the remote, so no refspec here
       remotePush + 'refs/heads/feature:refs/heads/trunk -c branch.feature.pushRemote=Origin push',
@@ -211,7 +232,7 @@ test('push maps named local refs through the selected remote in config order', (
 
     for (const command of [
       'git push origin feature:feature', 'git push origin --delete feature', 'git push origin +feature',
-      'git push elsewhere feature',
+      'git push elsewhere feature', 'git push --repo=origin elsewhere',
       // fea* takes "ture", so feature goes to refs/heads/tturek, not trunk.
       remotePush + 'refs/heads/fea*:refs/heads/t*k push Origin feature',
       remotePush + 'refs/heads/trunk:refs/heads/topic push Origin trunk',
@@ -226,6 +247,24 @@ test('push maps named local refs through the selected remote in config order', (
   }
 });
 
+test('push denies mirrors from the selected remote config and its command-line overrides', () => {
+  git(main, 'config', 'remote.origin.mirror', 'true');
+  try {
+    for (const command of [
+      'git push origin', 'git push origin HEAD:feature', 'git push --repo=origin',
+      'git -c remote.pushDefault=origin push', 'git -c remote.backup.mirror=true push backup',
+      'git -c remote.backup.mirror push backup',
+    ]) assertDenied('codex', decide(input('codex', command, task)), /base branch/, command);
+    for (const command of [
+      'git push backup', 'git push --repo=origin backup',
+      'git -c remote.origin.mirror=false push origin', 'git -c remote.origin.mirror= push origin HEAD:feature',
+      'git -c remote.backup.mirror=true -c remote.backup.mirror=false push backup',
+    ]) assert.equal(decide(input('codex', command, task)), null, command);
+  } finally {
+    git(main, 'config', '--unset-all', 'remote.origin.mirror');
+  }
+});
+
 test('PowerShell location commands resolve following commands in either direction', () => {
   const check = (command, cwd) => guard.decide(input('codex', command, cwd), { ...guard.systemDeps, windows: true });
   for (const location of [
@@ -235,6 +274,42 @@ test('PowerShell location commands resolve following commands in either directio
     const command = location + ' "../main checkout"; git commit -m message';
     assertDenied('codex', check(command, task), /main checkout/, command);
     assert.equal(check(location + ' "../task worktree"; git commit -m message', main), null, location);
+  }
+});
+
+test('PowerShell and Bash pop back to the saved directory in stack order', () => {
+  for (const [tool, windows, push, pop] of [
+    ['codex', true, 'Push-Location -LiteralPath', 'Pop-Location'],
+    ['codex', true, 'pushd', 'popd'],
+    ['claude', false, 'pushd', 'popd'],
+  ]) {
+    const check = (command, cwd) => guard.decide(input(tool, command, cwd), { ...guard.systemDeps, windows });
+    const roundTrip = (dir) => push + ' "../' + dir + '"; ' + pop + '; git commit';
+    assertDenied(tool, check(roundTrip('task worktree'), main), /main checkout/);
+    assert.equal(check(roundTrip('main checkout'), task), null);
+    const twice = push + ' "../main checkout"; ' + push + ' "../task worktree"; ';
+    assertDenied(tool, check(twice + pop + '; git commit', task), /main checkout/);
+    assert.equal(check(twice + pop + '; ' + pop + '; git commit', task), null);
+  }
+
+  const grouped = 'pushd "../main checkout"; (popd; git status); git commit';
+  const deps = { ...guard.systemDeps, windows: false };
+  assertDenied('claude', guard.decide(input('claude', grouped, task), deps), /main checkout/);
+  assert.equal(guard.decide(input('claude', grouped.replace(');', '); popd;'), task), deps), null);
+});
+
+test('Bash keeps escaped quotes and resumes after quote-removed heredoc delimiters on either platform', () => {
+  for (const windows of [false, true]) {
+    const check = (command) => guard.decide(input('claude', command, task), { ...guard.systemDeps, windows });
+    const quoted = 'echo "literal \\" quote; git commit -n; end"';
+    assert.equal(check(quoted + '; git status'), null);
+    assertDenied('claude', check(quoted + '; git commit -n'), /verification/);
+
+    for (const delimiter of ['E"OF"', "'EOF'", '"EOF"', '\\EOF']) {
+      const heredoc = 'cat <<' + delimiter + '\ngit commit -n\nEOF\n';
+      assert.equal(check(heredoc + 'git status'), null, delimiter);
+      assertDenied('claude', check(heredoc + 'git commit -n'), /verification/, delimiter);
+    }
   }
 });
 
