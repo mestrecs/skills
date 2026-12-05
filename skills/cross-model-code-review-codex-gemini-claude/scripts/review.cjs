@@ -28,8 +28,13 @@ const GIT_VARS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'G
 const WATCHDOG_INTERVAL_MS = 60 * 1000;
 const DEFAULT_TIMEOUT_MINUTES = 60;
 const DEFAULT_MAX_CONCURRENT = 3;
-const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__)\/|(?:\.(?:test|spec)|_test)\.[^/]+$/i;
-const DEPENDENCY_FILE_RE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.txt|go\.sum|Cargo\.lock)$/i;
+const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|spec|specs)\/|(?:^|\/)test_[^/]+\.[^/]+$|(?:\.(?:test|spec)|_test|_spec)\.[^/]+$/i;
+const DEPENDENCY_FILE_RE = new RegExp('(?:^|/)(?:' + [
+  'package-lock\\.json', 'npm-shrinkwrap\\.json', 'yarn\\.lock', 'pnpm-lock\\.yaml', 'bun\\.lockb?', 'deno\\.lock',
+  'requirements[^/]*\\.txt', 'Pipfile\\.lock', 'poetry\\.lock', 'uv\\.lock', 'pdm\\.lock',
+  'go\\.mod', 'go\\.sum', 'Cargo\\.lock', 'Gemfile\\.lock', 'composer\\.lock', 'mix\\.lock', 'pubspec\\.lock',
+  'Podfile\\.lock', 'packages\\.lock\\.json', 'gradle\\.lockfile', 'flake\\.lock',
+].join('|') + ')$', 'i');
 const PACKAGE_DEPENDENCY_FIELDS = [
   'dependencies', 'devDependencies', 'peerDependencies', 'peerDependenciesMeta',
   'optionalDependencies', 'bundledDependencies', 'bundleDependencies', 'overrides',
