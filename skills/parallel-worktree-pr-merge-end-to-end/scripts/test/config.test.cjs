@@ -3,6 +3,8 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const os = require('node:os');
+const { execFileSync } = require('node:child_process');
 const h = require('./_helpers.cjs');
 const cfgMod = require('../config.cjs');
 
@@ -50,3 +52,36 @@ test('mainRoot from inside a linked worktree points at the main checkout', () =>
   const real = (p) => fs.realpathSync.native(p).toLowerCase();
   assert.strictEqual(real(cfgMod.mainRoot(dir)), real(w.repo));
 });
+
+const signedIn = { installed: true, authed: true };
+for (const [label, repoSettings, detected, engines] of [
+  ['all installed and signed-in engines', { baseBranch: 'trunk', testCommand: 'npm test' },
+    { claude: signedIn, codex: signedIn, gemini: signedIn }, ['codex', 'gemini', 'claude']],
+  ['Claude alone when other engines are unavailable', { baseBranch: 'trunk', testCommand: 'npm test' },
+    { claude: signedIn, codex: { installed: true, authed: false }, gemini: { installed: false, authed: true } }, ['claude']],
+  ['Claude alone with no detected test or base branch', { baseBranch: null, testCommand: null },
+    { claude: signedIn }, ['claude']],
+]) {
+  test('--recommended selects ' + label + ' and passes --validate', (t) => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'recommended-config-'));
+    t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+    const configScript = path.resolve(__dirname, '../config.cjs');
+    const runConfig = (...args) => execFileSync(process.execPath, [configScript, ...args], { encoding: 'utf8' });
+    const detectFile = path.join(temp, 'detect.json');
+    const configFile = path.join(temp, 'config.json');
+    const detection = { repo: 'acme/widgets', ...repoSettings, engines: detected };
+    fs.writeFileSync(detectFile, JSON.stringify(detection));
+    const output = runConfig('--recommended', '--detect', detectFile);
+    const cfg = JSON.parse(output);
+    assert.strictEqual(cfg.repo, detection.repo);
+    assert.strictEqual(cfg.baseBranch, repoSettings.baseBranch ?? 'main');
+    assert.strictEqual(cfg.testCommand, repoSettings.testCommand);
+    assert.deepStrictEqual(cfg.review.engines, engines);
+    assert.deepStrictEqual(cfg.helpers.engines, engines);
+    assert.deepStrictEqual(cfg.parallel, cfgMod.DEFAULTS.parallel);
+    assert.deepStrictEqual(cfg.deploy, cfgMod.DEFAULTS.deploy);
+    assert.deepStrictEqual(cfgMod.validateConfig(cfg), []);
+    fs.writeFileSync(configFile, output);
+    assert.strictEqual(runConfig('--validate', configFile), '');
+  });
+}

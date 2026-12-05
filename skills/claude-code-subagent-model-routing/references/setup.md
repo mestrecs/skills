@@ -1,6 +1,6 @@
 # First-Run Setup
 
-Run this interview on first use of this skill or when the user asks to reconfigure. If a shared config already exists, reuse the answers it contains and ask for the settings introduced by this skill. Never ask for a password, API key, or token in chat, and never open `.env`.
+Run this interview on first use of this skill or when the user asks to reconfigure. In the full interview, reuse answers in the shared config and ask for the settings introduced by this skill. Never ask for a password, API key, or token in chat, and never open `.env`.
 
 ## Step 0: Detect installed tools
 
@@ -10,12 +10,34 @@ Run:
 node scripts/detect.cjs
 ```
 
-It prints JSON with `os`, `node`, `configExists`, `configPath`, `hookConfigured`, `engineGuardConfigured`, `leanAgentInstalled`, and `engines` (`claude`, `codex`, `gemini`, `agy` — each with `installed`, `version`, `authed`). Show the findings and ask the user to confirm. For engine CLIs, a settings folder suggests prior setup and does not prove current authentication.
+It prints JSON with `os`, `node`, `configExists`, `configPath`, `hookConfigured`, `engineGuardConfigured`, `leanAgentInstalled`, and `engines` (`claude`, `codex`, `gemini`, `agy` — each with `installed`, `version`, `authed`). Show the findings. For engine CLIs, a settings folder suggests prior setup and does not prove current authentication.
 
 If a chosen CLI is missing or not signed in, show its official setup command and link:
 - **Claude Code**: [Claude Code docs](https://docs.claude.com/en/docs/claude-code)
 - **Codex CLI**: [Codex CLI docs](https://developers.openai.com/codex/cli) (run `codex` and pick a sign-in method)
 - **Gemini CLI**: [Gemini CLI docs](https://geminicli.com/docs/), install with `npm install -g @google/gemini-cli` (API-key and enterprise accounts since 18 June 2026; consumer Google sign-ins use the Antigravity CLI `agy`)
+
+## Step 1: Choose the setup
+
+Capture the detection JSON from Step 0 in an OS temp file. Run `node scripts/config.cjs --recommended --detect <file.json>` and keep the generated JSON for the finish step. Running `node scripts/config.cjs --recommended` without a file runs detection again.
+
+Keep engines reported as both installed and signed in, with Claude-only settings when no engine qualifies. Prefer the default `gemini` CLI and use `agy` when it is the only signed-in Gemini CLI.
+
+Show 3–6 lines from the preview and the detection result before asking.
+
+- Enabled engines, chosen Gemini CLI if enabled, and the default helper, reviewer and fallback order.
+- Quota ceilings, the mid-run watchdog and the concurrent run limits for enabled external engines.
+- Search model, normal and retry effort, the Opus attempt and the retry limit.
+- Whether the lean helper and guard exceptions are enabled.
+
+Ask **Use the recommended setup?** using the existing per-tool method below. Show these two options in order.
+
+1. **Yes, recommended (Recommended)**
+2. **Adjust each setting**
+
+On **Yes, recommended (Recommended)**, use the generated JSON to save the config in the finish step below. If a shared file already exists, preserve top-level settings owned by other skills and replace the sections supplied by the preview. Pass the resulting JSON as a single argument to `node scripts/config.cjs --write <json>`. Validate the path printed by `--write`. Follow the finish steps below for the one-screen summary and any applicable agent or hook steps. Verify an existing hook in place and provide registration instructions only when it is missing.
+
+If they choose **Adjust each setting**, confirm or correct the detection findings and ask the original rounds below.
 
 ## How to ask
 

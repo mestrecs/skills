@@ -13,7 +13,29 @@ Run only when `.parallel-pr.json` does not exist at the repo root. Goal: write t
   deployHints: [ ... ] }
 ```
 
-Show it in plain words ("repo owner/name, base main, tests with `npm test`, GitHub CLI logged in, Codex not installed") and ask for corrections. If `gh` is missing or not logged in, stop and give the install link ([GitHub CLI](https://cli.github.com/)) and the command `gh auth login`.
+Show it in plain words ("repo owner/name, base main, tests with `npm test`, GitHub CLI logged in, Codex not installed"). If `gh` is missing or not logged in, stop and give the install link ([GitHub CLI](https://cli.github.com/)) and the command `gh auth login`.
+
+## Step 1: Choose the setup
+
+Capture the detection JSON from Step 0 in an OS temp file. Run `node scripts/config.cjs --recommended --detect <file.json>` and keep the generated JSON for the finish step. Running `node scripts/config.cjs --recommended` without a file runs detection again.
+
+Keep engines reported as both installed and signed in, with Claude-only settings when no engine qualifies. If detection cannot identify a GitHub `owner/name`, explain that the recommended config needs it and use the full interview to supply it.
+
+Show 3–6 lines from the preview and the detection result before asking.
+
+- Repository, base branch and detected test command, or that no test command was found.
+- Reviewer and helper order and quota ceilings for enabled external reviewers.
+- Review rule and whether any paths trigger a required review.
+- Concurrent test and review slots and the deploy mode.
+
+Ask **Use the recommended setup?** using the existing per-tool method below. Show these two options in order.
+
+1. **Yes, recommended (Recommended)**
+2. **Adjust each setting**
+
+On **Yes, recommended (Recommended)**, use the generated JSON verbatim to write `.parallel-pr.json` at the repo root in the finish step. Validate it with `node scripts/config.cjs --validate <repo-root>/.parallel-pr.json` before showing the summary.
+
+If they choose **Adjust each setting**, confirm or correct the detection findings and ask the original rounds below.
 
 ## Round 1 (ask together)
 

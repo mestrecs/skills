@@ -28,9 +28,16 @@ Use this skill when:
 
 On first use or when the user asks to reconfigure, run the setup interview before running a review. Full questions, defaults, and schema are in `references/setup.md`.
 
-1. Run `node scripts/detect.cjs` (read-only). Show detected CLIs (`claude`, `codex`, `gemini`, `agy`, and optional `gh`), versions, and sign-in state in plain words for confirmation. Give official install/sign-in links for missing tools; never ask for keys or tokens.
-2. Ask Round 1 and Round 2 questions: available engines, default reviewer (`codex` recommended) and new-chat mode, ordered chain (recommend Codex first, Gemini second, Claude Sonnet last), ceiling thresholds and mid-run watchdog, max concurrent reviews per engine (default `3`), shared-account share %, and guard-hook settings if used.
-3. Write `~/.engine-switch/config.json`, validate with `node scripts/config.cjs --validate ~/.engine-switch/config.json`, print a one-screen summary, and check the guard hook if Claude Code subagent enforcement is enabled.
+1. Run `node scripts/detect.cjs` (read-only). Show detected CLIs (`claude`, `codex`, `gemini`, `agy`, and optional `gh`), versions, and sign-in state in plain words. Give official install/sign-in links for missing tools; never ask for keys or tokens.
+2. Generate the preview with `node scripts/config.cjs --recommended` using the detection result as described in [the setup reference](references/setup.md). Show 3–6 lines before asking.
+   - Enabled engines, chosen Gemini CLI if enabled, and the default reviewer and review order.
+   - Short-window and weekly quota ceilings and whether the mid-run watchdog is on.
+   - Concurrent reviews per engine and the review timeout.
+   - GitHub CLI sign-in status if the user needs PR reviews.
+
+   Ask **Use the recommended setup?** with **Yes, recommended (Recommended)** and **Adjust each setting** using the existing per-tool asking method in the setup reference. On **Yes, recommended (Recommended)**, use the preview as described there and skip to step 4. On **Adjust each setting**, confirm or correct the findings and continue with the original interview.
+3. Ask Round 1 and Round 2 questions: available engines, default reviewer (`codex` recommended) and new-chat mode, ordered chain (recommend Codex first, Gemini second, Claude Sonnet last), ceiling thresholds and mid-run watchdog, max concurrent reviews per engine (default `3`), shared-account share %, and guard-hook settings if used.
+4. Write `~/.engine-switch/config.json`, validate with `node scripts/config.cjs --validate ~/.engine-switch/config.json`, print a one-screen summary, and check the guard hook if Claude Code subagent enforcement is enabled.
 
 Optional Codex account rotation uses `codex.accounts` in the user config. Sign in to each separate Codex home yourself using the commands in `references/setup.md`. The skill never signs in or handles credentials.
 

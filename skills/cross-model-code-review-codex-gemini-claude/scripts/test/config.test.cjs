@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('node:child_process');
 const cfgMod = require('../config.cjs');
 const detectMod = require('../detect.cjs');
 
@@ -160,3 +161,35 @@ test('detect runs with stubbed binaries via ENGINE_SWITCH_BIN_* and ENGINE_SWITC
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+const signedIn = { installed: true, authed: true };
+for (const [label, detected, engines, geminiCli] of [
+  ['all installed and signed-in engines', { claude: signedIn, codex: signedIn, gemini: signedIn, agy: signedIn }, ['codex', 'gemini', 'claude'], 'gemini'],
+  ['Claude alone when other engines are unavailable', { claude: signedIn, codex: { installed: true, authed: false }, gemini: { installed: false, authed: true } }, ['claude'], 'gemini'],
+  ['Antigravity when Gemini CLI is signed out', { claude: signedIn, gemini: { installed: true, authed: false }, agy: signedIn }, ['gemini', 'claude'], 'agy'],
+]) {
+  test('--recommended selects ' + label + ' and passes --validate', (t) => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'recommended-config-'));
+    t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+    const configScript = path.resolve(__dirname, '../config.cjs');
+    const runConfig = (...args) => execFileSync(process.execPath, [configScript, ...args], { encoding: 'utf8' });
+    const detectFile = path.join(temp, 'detect.json');
+    const configFile = path.join(temp, 'config.json');
+    const detection = { engines: detected, connectors: { claudeOnly: ['fixture-connector'] } };
+    fs.writeFileSync(detectFile, JSON.stringify(detection));
+    const output = runConfig('--recommended', '--detect', detectFile);
+    const cfg = JSON.parse(output);
+    assert.deepStrictEqual(cfg.engines, engines);
+    assert.strictEqual(cfg.defaults.helper, 'claude');
+    assert.strictEqual(cfg.defaults.reviewer, engines[0]);
+    assert.deepStrictEqual(cfg.fallback, engines.filter((engine) => engine !== 'gemini'));
+    assert.strictEqual(cfg.gemini.cli, geminiCli);
+    assert.strictEqual(cfg.codex.accounts, undefined);
+    assert.deepStrictEqual(cfg.switchOn, cfgMod.DEFAULTS.switchOn);
+    assert.deepStrictEqual(cfg.guard, cfgMod.DEFAULTS.guard);
+    assert.deepStrictEqual(cfg.review, { ...cfgMod.DEFAULTS.review, order: engines });
+    assert.deepStrictEqual(cfgMod.validateConfig(cfg), []);
+    fs.writeFileSync(configFile, output);
+    assert.deepStrictEqual(JSON.parse(runConfig('--validate', configFile)), cfg);
+  });
+}

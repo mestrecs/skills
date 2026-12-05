@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- All four skills start setup with "Use the recommended setup?" and a preview based on detected tools. Accepting uses the existing defaults and proceeds to the finish steps. The full setup interview is available under "Adjust each setting".
+
 ## v0.3.0
 
 - Added optional rotation across separately signed-in Codex homes for helpers and reviews, with account-level quota checks and existing engine fallback when all accounts are at ceiling.

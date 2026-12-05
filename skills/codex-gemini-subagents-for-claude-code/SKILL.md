@@ -26,9 +26,16 @@ Use this skill when:
 
 On first use or when the user asks to reconfigure, run the setup interview and retain their existing answers. Full questions, defaults, and config schema are in `references/setup.md`.
 
-1. Run `node scripts/detect.cjs` (read-only). Show the detected CLIs (`claude`, `codex`, `gemini`, `agy`), versions, login state, and detected connectors (`claude`, `codex`, `gemini`, `agy`, `claudeOnly`) in plain words for the user to confirm or correct. Give official install/sign-in instructions for any missing tool; never ask for keys or tokens.
-2. Ask Round 1 and Round 2 questions (engines, default per role, opt-in vs all-chats default, fallback chain, quota ceilings and watchdog behavior, ceiling marker validity, models/effort, concurrency, shared-account share %, allowed Claude-only named agents, Claude-only connector exceptions from `connectors.claudeOnly`, audit log path).
-3. Follow the finish steps in `references/setup.md` to install the restricted agent when connector exceptions are configured, save and validate `~/.engine-switch/config.json`, and set up and verify the guard hook.
+1. Run `node scripts/detect.cjs` (read-only). Show the detected CLIs (`claude`, `codex`, `gemini`, `agy`), versions, login state, and detected connectors (`claude`, `codex`, `gemini`, `agy`, `claudeOnly`) in plain words. Give official install/sign-in instructions for any missing tool; never ask for keys or tokens.
+2. Generate the preview with `node scripts/config.cjs --recommended` using the detection result as described in [the setup reference](references/setup.md). Show 3–6 lines before asking.
+   - Enabled engines, chosen Gemini CLI if enabled, and the default helper, reviewer and fallback order.
+   - New-chat mode and the effect of opt-in on Claude helpers.
+   - Short-window and weekly quota ceilings, mid-run watchdog and concurrent run limits for enabled external engines.
+   - Whether account rotation and Claude-only exceptions are enabled.
+
+   Ask **Use the recommended setup?** with **Yes, recommended (Recommended)** and **Adjust each setting** using the existing per-tool asking method in the setup reference. On **Yes, recommended (Recommended)**, use the preview as described there and skip to step 4. On **Adjust each setting**, confirm or correct the findings and continue with the original interview.
+3. Ask Round 1 and Round 2 questions (engines, default per role, opt-in vs all-chats default, fallback chain, quota ceilings and watchdog behavior, ceiling marker validity, models/effort, concurrency, shared-account share %, allowed Claude-only named agents, Claude-only connector exceptions from `connectors.claudeOnly`, audit log path).
+4. Follow the finish steps in `references/setup.md` to install the restricted agent when connector exceptions are configured, save and validate `~/.engine-switch/config.json`, and set up and verify the guard hook.
 
 Optional Codex account rotation uses `codex.accounts` in the user config. Sign in to each separate Codex home yourself using the commands in `references/setup.md`. The skill never signs in or handles credentials.
 

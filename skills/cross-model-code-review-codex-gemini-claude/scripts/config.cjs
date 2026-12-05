@@ -268,8 +268,32 @@ function resolveAuditLogPath(auditLog, home) {
   return path.resolve(raw);
 }
 
+function recommendedConfig(detection) {
+  if (!isObj(detection?.engines)) throw new Error('detection JSON must include engines');
+  const available = (name) => detection.engines[name]?.installed === true && detection.engines[name]?.authed === true;
+  const geminiCli = KNOWN_GEMINI_CLIS.find(available);
+  const engines = DEFAULTS.engines.filter((engine) => engine === 'gemini' ? geminiCli : available(engine));
+  if (!engines.length) engines.push(DEFAULTS.defaults.helper);
+  const fallback = DEFAULTS.fallback.filter((engine) => engines.includes(engine));
+  const preferred = (engine) => engines.includes(engine) ? engine : engines[0];
+  return assertValidConfig(mergeDeep(DEFAULTS, {
+    engines,
+    defaults: { helper: preferred(DEFAULTS.defaults.helper), reviewer: preferred(DEFAULTS.defaults.reviewer) },
+    fallback: fallback.length ? fallback : engines,
+    gemini: { cli: geminiCli || DEFAULTS.gemini.cli },
+    review: { order: DEFAULTS.review.order.filter((engine) => engines.includes(engine)) },
+  }));
+}
+
 function main(argv) {
   const args = argv || [];
+  if (args[0] === '--recommended') {
+    const fromFile = args.length === 3 && args[1] === '--detect' && !args[2].startsWith('--');
+    if (!fromFile && args.length !== 1) throw new Error('usage: config.cjs --recommended [--detect <file.json>]');
+    const detection = fromFile ? readConfigFile(args[2]) : require('./detect.cjs').detect();
+    console.log(JSON.stringify(recommendedConfig(detection), null, 2));
+    return 0;
+  }
   if (args[0] === '--validate' && args[1]) {
     const raw = readConfigFile(args[1]);
     if (!raw) throw new Error('config file not found');

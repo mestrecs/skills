@@ -151,7 +151,57 @@ function resolveWorktreeDir(mainRootPath, cfg) {
   return path.resolve(mainRootPath, cfg.worktreeDir.replace(/<repo>/g, name));
 }
 
+function recommendedConfig(detection) {
+  if (!isObj(detection?.engines)) throw new Error('detection JSON must include engines');
+  const engines = ['codex', 'gemini', 'claude'].filter((engine) => (
+    detection.engines[engine]?.installed === true && detection.engines[engine]?.authed === true
+  ));
+  return mergeDeep(DEFAULTS, {
+    repo: detection.repo,
+    baseBranch: detection.baseBranch || DEFAULTS.baseBranch,
+    testCommand: detection.testCommand ?? DEFAULTS.testCommand,
+    review: { engines: engines.length ? engines : DEFAULTS.review.engines },
+    helpers: { engines: engines.length ? engines : DEFAULTS.helpers.engines },
+  });
+}
+
+function readJsonObject(file, label) {
+  let data;
+  try { data = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch (_) {}
+  if (!isObj(data)) throw new Error(label + ' must be a readable JSON object');
+  return data;
+}
+
+function checkConfig(cfg) {
+  const errors = validateConfig(cfg);
+  if (errors.length) {
+    console.error(errors.join('\n'));
+    return 2;
+  }
+  return 0;
+}
+
 function main(argv) {
+  if (argv[0] === '--recommended' || argv[0] === '--validate') {
+    try {
+      if (argv[0] === '--validate') {
+        if (argv.length !== 2 || argv[1].startsWith('--')) throw new Error('usage: config.cjs --validate <file.json>');
+        return checkConfig(mergeDeep(DEFAULTS, readJsonObject(argv[1], 'config file')));
+      }
+      const { flags, rest } = parseFlags(argv.slice(1), { dir: 'string', detect: 'string' });
+      if (rest.length) throw new Error('usage: config.cjs --recommended [--dir <path> | --detect <file.json>]');
+      const detection = flags.detect
+        ? readJsonObject(flags.detect, 'detection file')
+        : require('./detect.cjs').detect(path.resolve(flags.dir || process.cwd()));
+      const cfg = recommendedConfig(detection);
+      const status = checkConfig(cfg);
+      if (status === 0) console.log(JSON.stringify(cfg, null, 2));
+      return status;
+    } catch (e) {
+      console.error(e.message);
+      return 2;
+    }
+  }
   let flags;
   try {
     flags = parseFlags(argv, { dir: 'string' }).flags;
