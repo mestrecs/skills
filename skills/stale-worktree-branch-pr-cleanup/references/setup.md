@@ -23,8 +23,8 @@ For the recommended setup, run `node scripts/config.cjs --recommended --write`. 
 | Where should the sweep look for orphan folders? | `worktreeRoots` defaults to the parent directories of linked worktrees. Supply absolute or repo-relative paths, or `[]` to skip the scan. |
 | How old must a worktree be? | `staleHours` defaults to `2`. |
 | How long since the last PR or MR update? | `stalePrDays` defaults to `14`. |
-| What should happen to merged remote branches? | `remoteBranches` defaults to `report`. Use `delete` only when the person wants remote deletion on apply. |
-| Is there a read-only way to get the deployed commit? | `deployCheck` is optional. Set `{"command":"<read-only command that prints the full SHA>"}` using the existing login. Keep credentials out of the command and config. |
+| Has the person authorized deleting merged remote branches? | `remoteBranches` defaults to `report`. Save `delete` to record authorization and skip repeating this question in setup. Every deletion run still requires `--apply --remote`. |
+| Is there a read-only way to get the deployed commit? | `deployCheck` is optional and runs in preview and apply. Its command must be read-only and print exactly one full commit SHA to stdout. Use the existing login and keep credentials out of the command and config. |
 
 Put overrides in an OS temporary JSON file. Preview with `node scripts/config.cjs --recommended --input <file.json>`. Save with the same command plus `--write`, then validate. The writer locks, merges and atomically replaces `.stale-cleanup.json` at the repo root. To disable a previously saved deploy check, remove its `deployCheck` field from the saved config.
 

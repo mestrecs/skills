@@ -31,9 +31,9 @@ function report(flags, status, items) {
     const count = flags.apply ? totals.removed + ' removed' : totals.wouldRemove + ' would remove';
     console.log(count + ', ' + totals.kept + ' kept, ' + totals.reportOnly + ' report-only');
     const verbs = { removed: 'removed', wouldRemove: 'would remove', kept: 'kept', reportOnly: 'report' };
+    const escape = (value) => value.replace(/[\x00-\x1f\x7f]/g, (char) => JSON.stringify(char).slice(1, -1));
     for (const item of items) {
-      const name = item.name.replace(/[\x00-\x1f\x7f]/g, (char) => JSON.stringify(char).slice(1, -1));
-      console.log(verbs[item.action] + ' ' + item.kind + ' ' + name + ' (' + item.reason + ')');
+      console.log(verbs[item.action] + ' ' + item.kind + ' ' + escape(item.name) + ' (' + escape(item.reason) + ')');
     }
   }
   return status;
@@ -68,6 +68,16 @@ function branches(root, prefix) {
   }).filter((branch) => !branch.target && shaPattern.test(branch.sha));
 }
 
+function remoteHeads(root) {
+  const result = git(root, ['ls-remote', '--heads', 'origin']);
+  if (result.status !== 0) return null;
+  const prefix = 'refs/heads/';
+  return result.stdout.split(/\r?\n/).flatMap((line) => {
+    const [sha, ref] = line.split('\t');
+    return shaPattern.test(sha) && ref?.startsWith(prefix) ? [{ sha, name: ref.slice(prefix.length) }] : [];
+  });
+}
+
 function mergeEvidence(root, base, forge, name, sha) {
   const log = git(root, ['log', '--format=%H', '-1', base + '..' + sha, '--']);
   if (log.status !== 0) return { remove: false, reason: 'cannot read branch history' };
@@ -83,6 +93,14 @@ function activeOperation(dir) {
     fs.statSync(path.join(dir, name), { throwIfNoEntry: false }));
 }
 
+function isLinkedPath(dir, name) {
+  for (const part of name.split('/').filter(Boolean)) {
+    dir = path.join(dir, part);
+    if (fs.lstatSync(dir).isSymbolicLink()) return true;
+  }
+  return false;
+}
+
 function assessWorktree(entry, root, cwd, protectedNames, staleMs, now, evidence) {
   if (identity(entry.path) === identity(root)) return 'main worktree';
   if (contains(entry.path, cwd)) return 'current worktree';
@@ -95,9 +113,18 @@ function assessWorktree(entry, root, cwd, protectedNames, staleMs, now, evidence
     if (!dir || !top || identity(top) !== identity(entry.path)) return 'cannot verify worktree';
     if (activeOperation(dir)) return 'Git operation in progress';
     if (!entry.branch) return 'no branch (detached HEAD)';
-    const status = git(entry.path, ['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none']);
+    const status = git(entry.path, ['status', '--porcelain', '-z', '--ignored', '--untracked-files=all', '--ignore-submodules=none']);
     if (status.status !== 0) return 'cannot verify worktree status';
-    if (status.stdout !== '') return 'has uncommitted changes';
+    const records = status.stdout.split('\0').filter(Boolean);
+    if (records.some((record) => !record.startsWith('!! '))) return 'has uncommitted changes';
+    const ignored = [];
+    for (const record of records) {
+      const name = record.slice(3);
+      if (isLinkedPath(entry.path, name)) continue;
+      ignored.push(name);
+      if (ignored.length === 3) break;
+    }
+    if (ignored.length) return 'has ignored files: ' + ignored.join(', ');
     const tip = out(entry.path, ['show', '-s', '--format=%ct', entry.head, '--']);
     const index = fs.statSync(path.join(dir, 'index'));
     if (!/^\d+$/.test(tip) || !index.isFile()) return 'cannot verify worktree age';
@@ -105,6 +132,30 @@ function assessWorktree(entry, root, cwd, protectedNames, staleMs, now, evidence
   } catch (_) { return 'cannot verify worktree state'; }
   const proof = evidence(entry.branch, entry.head);
   return proof.remove ? null : proof.reason;
+}
+
+function removeWorktree(root, entry, assess, baseRef, base) {
+  if (git(root, ['worktree', 'lock', '--reason', 'stale cleanup', '--', entry.path]).status !== 0) {
+    return 'Git could not lock worktree';
+  }
+  let keep;
+  let unlocked;
+  try {
+    keep = assess(entry);
+    if (!keep) {
+      const baseUnchanged = commit(root, baseRef) === base;
+      const live = worktrees(root).find((item) => identity(item.path) === identity(entry.path));
+      if (!live?.locked || live.head !== entry.head || live.branch !== entry.branch || !baseUnchanged) {
+        keep = 'worktree or base changed';
+      }
+    }
+  } finally {
+    unlocked = git(root, ['worktree', 'unlock', '--', entry.path]).status === 0;
+  }
+  if (!unlocked) return 'Git could not unlock worktree';
+  if (keep) return keep;
+  return git(root, ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', entry.path]).status === 0 ?
+    null : 'Git refused removal';
 }
 
 function operationBranches(commonDir) {
@@ -185,28 +236,40 @@ function originPushMatches(root) {
 }
 
 function deleteLocal(root, commonDir, branch, proof, baseRef, base) {
-  if (checkedOut(root, branch) || operationBranches(commonDir).has(branch.ref)) return 'checked out';
+  if (operationBranches(commonDir).has(branch.ref)) return 'checked out';
   if (commit(root, baseRef) !== base || out(root, ['symbolic-ref', '-q', branch.ref])) return 'branch or base changed';
   if (commit(root, branch.ref) !== branch.sha) return 'branch tip changed';
-  const args = proof.ancestry ? ['branch', '-d', '--', branch.name] :
-    ['update-ref', '--no-deref', '-d', branch.ref, branch.sha];
-  const result = git(root, args);
+  if (proof.ancestry && git(root, ['merge-base', '--is-ancestor', branch.sha, baseRef]).status !== 0) {
+    return 'cannot verify branch ancestry';
+  }
+  if (worktrees(root).some((entry) => entry.branch === branch.name)) return 'checked out';
+  const result = git(root, ['update-ref', '--no-deref', '-d', branch.ref, branch.sha]);
   if (result.status === 0) return null;
   return commit(root, branch.ref) !== branch.sha ? 'branch tip changed' : 'Git refused deletion';
 }
 
 function sweep(repo, cwd, flags, add) {
   const { root, commonDir, entries } = repo;
-  if (git(root, ['fetch', '--no-recurse-submodules', '--prune', 'origin']).status !== 0) {
+  const fetch = ['fetch', '--no-recurse-submodules', '--no-prune-tags', '--no-tags', '--refmap='];
+  const liveHeads = flags.apply ? null : remoteHeads(root);
+  // Preview needs the objects without updating any refs. Restrict apply's
+  // refspec too, so configured tag mappings cannot prune tags.
+  const fetched = flags.apply ?
+    git(root, [...fetch, '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*']) :
+    liveHeads?.length && git(root, ['-c', 'remote.origin.followRemoteHEAD=never',
+      ...fetch, '--no-prune', '--no-write-fetch-head', '--stdin', 'origin'],
+    { input: [...new Set(liveHeads.map((branch) => branch.sha))].join('\n') + '\n' });
+  if (fetched?.status !== 0) {
     add('fetch', 'origin', 'reportOnly', 'fetch failed. No deletions attempted');
     return 4;
   }
   const { cfg, forge: context } = loadConfig(repo);
   const baseRef = 'refs/remotes/origin/' + cfg.baseBranch;
-  const base = commit(root, baseRef);
-  if (!base) throw new Error('Cannot verify the fetched origin base branch.');
+  const base = flags.apply ? commit(root, baseRef) :
+    liveHeads.find((branch) => branch.name === cfg.baseBranch)?.sha;
+  if (!base || (!flags.apply && commit(root, base) !== base)) throw new Error('Cannot verify the fetched origin base branch.');
   const local = branches(root, 'refs/heads/');
-  const remote = branches(root, 'refs/remotes/origin/');
+  const remote = liveHeads ?? branches(root, 'refs/remotes/origin/');
   const now = Date.now();
   const forge = inspectForge(context, cfg.baseBranch, now - (flags.days ?? cfg.stalePrDays) * 86_400_000);
   if (forge.error || forge.skipped) add('forge', context.name, 'reportOnly', forge.error || forge.skipped);
@@ -218,17 +281,7 @@ function sweep(repo, cwd, flags, add) {
   for (const entry of entries) {
     const assess = (item) => assessWorktree(item, root, cwd, protectedNames, (flags.hours ?? cfg.staleHours) * 3_600_000, now, evidence);
     let keep = assess(entry);
-    if (!keep && flags.apply) {
-      const live = worktrees(root).find((item) => identity(item.path) === identity(entry.path));
-      if (!live || live.head !== entry.head || live.branch !== entry.branch || commit(root, baseRef) !== base) {
-        keep = 'worktree or base changed';
-      } else {
-        keep = assess(live);
-        if (!keep && git(root, ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', live.path]).status !== 0) {
-          keep = 'Git refused removal';
-        }
-      }
-    }
+    if (!keep && flags.apply) keep = removeWorktree(root, entry, assess, baseRef, base);
     if (!keep && !flags.apply) wouldRemove.add(identity(entry.path));
     add('worktree', entry.path, keep ? 'kept' : mutation, keep || evidence(entry.branch, entry.head).reason);
   }
@@ -247,7 +300,7 @@ function sweep(repo, cwd, flags, add) {
     add('local branch', branch.name, keep ? 'kept' : mutation, keep || proof.reason);
   }
 
-  const removeRemote = flags.remote || cfg.remoteBranches === 'delete';
+  const removeRemote = flags.remote;
   for (const branch of remote) {
     if (protectedNames.has(branch.name)) {
       add('remote branch', branch.name, 'kept', 'protected branch');

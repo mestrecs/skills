@@ -81,9 +81,10 @@ if (method === 'GET' && !iid) {
   const state = endpoint.searchParams.get('state') === 'opened' ? 'open' : 'merged';
   const source = endpoint.searchParams.get('source_branch');
   const target = endpoint.searchParams.get('target_branch');
+  if (process.env.PARALLEL_PR_GLAB && (!source || !target)) fail(400, 'source_branch and target_branch are required for delivery');
   st.calls.push('mr list ' + state);
-  emit(st.prs.filter((item) => item.state === state && (!source || item.head === source) &&
-    (!target || item.base === target)).map(mr));
+  emit(st.prs.filter((item) => item.state === state && (source === null || item.head === source) &&
+    (target === null || item.base === target)).map(mr));
 } else if (method === 'GET') {
   if (!p) fail(404, 'MR was not found');
   st.calls.push('mr view');

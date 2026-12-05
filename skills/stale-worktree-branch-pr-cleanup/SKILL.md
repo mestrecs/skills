@@ -23,7 +23,7 @@ Run from the repository or one of its linked worktrees. Use the full path to thi
 | Use different age limits for this run | Add `--hours N --days N` (defaults to 2 hours and 14 days) |
 | Get structured output | Add `--json` |
 
-Start with a preview and show the removals and keep reasons. Apply when the person has authorized cleanup. Get explicit authorization for remote branch deletion, including when the repo config enables it. Read [the rules](references/rules.md) for how the sweep establishes merge evidence and handles work in progress.
+Start with a preview and show the removals and keep reasons. Apply when the person has authorized cleanup. Remote deletion requires explicit authorization and `--apply --remote` on every run. The setup interview can save that authorization as `remoteBranches: "delete"`. Read [the rules](references/rules.md) for how the sweep establishes merge evidence and handles work in progress.
 
 ## What it never does
 
@@ -34,6 +34,8 @@ Start with a preview and show the removals and keep reasons. Apply when the pers
 ## Config
 
 The sweep runs with defaults when `.stale-cleanup.json` is absent. For persistent settings, follow the [setup interview](references/setup.md). Use `node scripts/config.cjs --recommended` to preview settings and `node scripts/config.cjs --validate` to check the saved config.
+
+A configured `deployCheck.command` runs in preview and apply. It must be read-only and print exactly one full commit SHA to stdout.
 
 ## Output
 

@@ -71,6 +71,13 @@ test('GitLab reuses a duplicate MR reported as a message list with or without HT
     assert.deepEqual(forge.createPr(branch, 'Duplicate', 'Body'), request);
     w.env.FAKE_GLAB_NO_CONFLICT_STATUS = '1';
     assert.deepEqual(forge.createPr(branch, 'Duplicate', 'Body'), request);
+    const glab = glabClient('PARALLEL_PR_GLAB', dir);
+    const { host, endpoint } = gitLabProject(parseRemote('git@gitlab.example.invalid:acme/platform/widgets.git'));
+    for (const missing of ['source_branch', 'target_branch']) {
+      const query = new URLSearchParams({ scope: 'all', state: 'opened', source_branch: branch, target_branch: 'main' });
+      query.delete(missing);
+      assert.throws(() => glab.api(host, endpoint + '?' + query), /HTTP 400/);
+    }
   } finally { process.env = env; }
   const { prs, calls } = h.ghState(w);
   assert.equal(prs.length, 1);

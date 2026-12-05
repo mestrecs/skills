@@ -38,7 +38,7 @@ function git(cwd, ...args) {
 }
 
 function world(t, forge = 'github') {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stale-cleanup-test-'));
+  const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'stale-cleanup-test-')));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
   const repo = path.join(tmp, 'repo');
   const origin = path.join(tmp, 'origin.git');
@@ -72,7 +72,6 @@ const setRef = (dir, ref, sha, env) => {
   const result = actual('git', ['update-ref', ref, sha], { cwd: dir, env });
   if (result.status !== 0) throw new Error('Cannot move race fixture branch.');
 };
-let listings = 0;
 cp.spawnSync = (command, args, options) => {
   if (command === 'gh' || command === 'glab') {
     if (extra.missing) return { status: null, error: { code: 'ENOENT' } };
@@ -80,8 +79,15 @@ cp.spawnSync = (command, args, options) => {
     const env = { ...options.env, FAKE_ORIGIN: origin, FAKE_GH_STATE: ${JSON.stringify(state)} };
     return actual(process.execPath, [path.join(__dirname, command + '.cjs'), ...args], { ...options, env });
   }
-  if (command === 'git' && args.includes('update-ref') && args.includes(extra.moveLocal?.ref)) {
+  if (command === 'git' && extra.moveLocal &&
+      ((args.includes('update-ref') && args.includes(extra.moveLocal.ref)) ||
+       (args.includes('branch') && args.includes('-d') && args.includes(extra.moveLocal.ref.slice(11))))) {
     setRef(options.cwd, extra.moveLocal.ref, extra.moveLocal.sha, options.env);
+  }
+  if (command === 'git' && extra.checkout && args.includes('rev-parse') &&
+      args.includes('refs/heads/' + extra.checkout.branch + '^{commit}')) {
+    const checkout = actual('git', ['switch', extra.checkout.branch], { cwd: extra.checkout.folder, env: options.env });
+    if (checkout.status !== 0) throw new Error('Cannot check out the race fixture branch.');
   }
   if (command === 'git' && args.includes('push') && args.includes(':' + extra.moveRemote?.ref)) {
     if (!args.includes('--force-with-lease=' + extra.moveRemote.ref + ':' + extra.moveRemote.old)) {
@@ -89,8 +95,17 @@ cp.spawnSync = (command, args, options) => {
     }
     setRef(origin, extra.moveRemote.ref, extra.moveRemote.sha, options.env);
   }
-  if (command === 'git' && args.includes('list') && args.includes('worktree') && ++listings === 2 && extra.dirtyTree) {
-    fs.writeFileSync(path.join(extra.dirtyTree, 'new-work'), 'keep this');
+  if (command === 'git' && args.includes('worktree') && args.includes('lock')) {
+    const result = actual(command, args, options);
+    if (result.status === 0 && extra.dirtyTree && path.relative(args.at(-1), extra.dirtyTree) === '') {
+      fs.writeFileSync(path.join(extra.dirtyTree, 'new-work'), 'keep this');
+    }
+    if (result.status === 0 && extra.commitTree && path.relative(args.at(-1), extra.commitTree) === '') {
+      const commit = actual('git', ['-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '-m', 'concurrent commit'],
+        { cwd: extra.commitTree, env: { ...options.env, ...${JSON.stringify(identity)} } });
+      if (commit.status !== 0) throw new Error('Cannot commit in the locked worktree fixture.');
+    }
+    return result;
   }
   if (command === 'git' && args.includes('fetch') && extra.pause) {
     process.send('locked');
@@ -139,8 +154,9 @@ function branchExists(w, branch) {
 }
 
 function item(report, kind, name) {
-  const entry = report.items.find((row) => row.kind === kind &&
-    (kind === 'worktree' || kind === 'orphan' ? path.resolve(row.name) === path.resolve(name) : row.name === name));
+  const resolved = (file) => process.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file);
+  const key = kind === 'worktree' || kind === 'orphan' ? resolved : (value) => value;
+  const entry = report.items.find((row) => row.kind === kind && key(row.name) === key(name));
   assert.ok(entry, 'Missing ' + kind + ' ' + name + ' in report: ' +
     JSON.stringify(report.items.filter((row) => row.kind === kind)));
   return entry;
@@ -175,6 +191,30 @@ test('dry run previews, apply removes merged worktree and branch, and retry is h
   const retry = run(w, ['--apply']);
   assert.equal(retry.status, 0);
   assert.ok(!retry.items.some((row) => row.action === 'removed' && row.name === 'landed'));
+});
+
+test('preview preserves every ref and lists live branches, apply prunes only tracking refs', (t) => {
+  const w = world(t);
+  git(w.repo, 'config', 'fetch.prune', 'true');
+  git(w.repo, 'config', 'fetch.pruneTags', 'true');
+  git(w.repo, 'config', '--add', 'remote.origin.fetch', '+refs/tags/*:refs/tags/*');
+  git(w.repo, 'tag', 'local-only', w.base);
+  git(w.repo, 'update-ref', 'refs/remotes/origin/gone', w.base);
+  git(w.repo, 'update-ref', 'refs/remotes/origin/main', w.base);
+  const newBase = git(w.origin, 'commit-tree', w.base + '^{tree}', '-p', w.base, '-m', 'remote-only commit');
+  git(w.origin, 'update-ref', 'refs/heads/main', newBase);
+  git(w.origin, 'update-ref', 'refs/heads/live', newBase);
+  git(w.origin, 'tag', 'remote-only', newBase);
+  const before = git(w.repo, 'show-ref');
+  const preview = run(w);
+  assert.equal(preview.status, 0);
+  assert.equal(item(preview, 'remote branch', 'live').action, 'reportOnly');
+  assert.ok(!preview.items.some((row) => row.kind === 'remote branch' && row.name === 'gone'));
+  assert.equal(git(w.repo, 'show-ref'), before);
+  assert.equal(run(w, ['--apply']).status, 0);
+  assert.notEqual(gitResult(w.repo, 'show-ref', '--verify', '--quiet', 'refs/remotes/origin/gone').status, 0);
+  assert.equal(git(w.repo, 'rev-parse', 'refs/remotes/origin/main'), newBase);
+  assert.equal(git(w.repo, 'tag', '--list'), 'local-only');
 });
 
 test('holds dirty, untracked, locked, recent, ahead, rebasing, protected and current worktrees', (t) => {
@@ -218,6 +258,64 @@ test('a worktree changed before the apply re-check stays on disk', (t) => {
   assert.equal(item(result, 'worktree', folder).reason, 'has uncommitted changes');
   assert.equal(fs.readFileSync(path.join(folder, 'new-work'), 'utf8'), 'keep this');
   assert.ok(branchExists(w, 'activity'));
+  assert.doesNotMatch(git(w.repo, 'worktree', 'list', '--porcelain'), /^locked/m);
+});
+
+test('keeps ignored files but removes a worktree with only an ignored link', (t) => {
+  const w = world(t);
+  fs.appendFileSync(path.join(w.repo, '.git', 'info', 'exclude'), '\n/.env\n/local-*\n/node_modules\n');
+  const ignored = wt(w, 'ignored');
+  for (const name of ['.env', 'local-a', 'local-b', 'local-c']) fs.writeFileSync(path.join(ignored, name), 'fixture');
+  const linked = wt(w, 'linked');
+  const target = path.join(w.tmp, 'dependencies');
+  fs.mkdirSync(target);
+  fs.writeFileSync(path.join(target, 'one'), 'fixture');
+  fs.symlinkSync(target, path.join(linked, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+  const result = run(w, ['--apply']);
+  assert.equal(result.status, 0);
+  assert.equal(item(result, 'worktree', ignored).reason, 'has ignored files: .env, local-a, local-b');
+  assert.ok(fs.existsSync(path.join(ignored, '.env')));
+  assert.equal(item(result, 'worktree', linked).action, 'removed');
+  assert.ok(fs.existsSync(path.join(target, 'one')));
+});
+
+test('a clean commit made while the worktree is locked prevents removal', (t) => {
+  const w = world(t);
+  const folder = wt(w, 'committed');
+  const result = run(w, ['--apply'], { commitTree: folder });
+  assert.equal(result.status, 0);
+  assert.equal(item(result, 'worktree', folder).reason, 'worktree or base changed');
+  assert.equal(git(folder, 'log', '-1', '--format=%s'), 'concurrent commit');
+  assert.doesNotMatch(git(w.repo, 'worktree', 'list', '--porcelain'), /^locked/m);
+});
+
+test('ancestry deletion keeps a tip that moves to another merged commit', (t) => {
+  const w = world(t);
+  git(w.repo, 'branch', 'moving', w.base);
+  git(w.repo, 'branch', '--set-upstream-to=main', 'moving');
+  git(w.repo, 'commit', '--allow-empty', '-m', 'another merged commit');
+  const moved = git(w.repo, 'rev-parse', 'HEAD');
+  git(w.origin, 'fetch', '--update-head-ok', w.repo, 'main:main');
+  const result = run(w, ['--apply'], { moveLocal: { ref: 'refs/heads/moving', sha: moved } });
+  assert.equal(result.status, 0);
+  assert.equal(item(result, 'local branch', 'moving').reason, 'branch tip changed');
+  assert.equal(git(w.repo, 'rev-parse', 'moving'), moved);
+});
+
+test('squash deletion keeps a branch checked out after the initial eligibility check', (t) => {
+  const w = world(t);
+  git(w.repo, 'commit', '--allow-empty', '-m', 'squashed change');
+  const sha = git(w.repo, 'rev-parse', 'HEAD');
+  git(w.repo, 'branch', 'checking', sha);
+  git(w.repo, 'reset', '--hard', w.base);
+  const folder = path.join(w.trees, 'detached');
+  git(w.repo, 'worktree', 'add', '--detach', folder, w.base);
+  forgeState(w, { number: 1, state: 'merged', head: 'checking', base: 'main', sha });
+  const result = run(w, ['--apply'], { checkout: { branch: 'checking', folder } });
+  assert.equal(result.status, 0);
+  assert.equal(item(result, 'local branch', 'checking').reason, 'checked out');
+  assert.equal(git(folder, 'symbolic-ref', 'HEAD'), 'refs/heads/checking');
+  assert.equal(git(folder, 'rev-parse', 'HEAD'), sha);
 });
 
 test('GitHub squash proof requires the same project, branch and tip, with atomic deletion', (t) => {
@@ -272,6 +370,7 @@ test('concurrent sweep from a linked worktree reports busy', async (t) => {
 
 test('remote deletion needs apply and opt-in, and a lease preserves a moved branch', (t) => {
   const w = world(t);
+  writeConfig(w, { remoteBranches: 'delete' });
   git(w.repo, 'commit', '--allow-empty', '-m', 'new remote head');
   const moved = git(w.repo, 'rev-parse', 'HEAD');
   git(w.origin, 'fetch', '--update-head-ok', w.repo, 'main:main');
@@ -279,6 +378,10 @@ test('remote deletion needs apply and opt-in, and a lease preserves a moved bran
   git(w.origin, 'update-ref', 'refs/heads/moving', w.base);
   const dry = run(w, ['--remote']);
   assert.equal(item(dry, 'remote branch', 'drop').action, 'wouldRemove');
+  assert.equal(git(w.origin, 'rev-parse', 'drop'), w.base);
+  const local = run(w, ['--apply']);
+  assert.equal(local.status, 0);
+  assert.equal(item(local, 'remote branch', 'drop').action, 'reportOnly');
   assert.equal(git(w.origin, 'rev-parse', 'drop'), w.base);
   const result = run(w, ['--apply', '--remote'], { moveRemote: { ref: 'refs/heads/moving', old: w.base, sha: moved } });
   assert.equal(result.status, 0);
@@ -350,6 +453,9 @@ test('stale GitHub PR, submodule and deployment drift are report-only', (t) => {
   assert.equal(item(result, 'deploy', 'main').commits, 1);
   assert.equal(git(child, 'rev-parse', 'HEAD'), pinned);
   assert.equal(git(child, 'rev-parse', 'origin/module-default'), before);
+  const preview = run(w);
+  assert.equal(item(preview, 'deploy', 'main').action, 'reportOnly');
+  assert.equal(item(preview, 'deploy', 'main').sha, w.base);
   writeConfig(w, { deployCheck: { command: 'echo fixture-output-that-is-not-a-sha' } });
   const invalid = run(w, ['--days', '100000']);
   assert.equal(item(invalid, 'deploy', 'main').state, 'unknown');

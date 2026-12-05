@@ -20,11 +20,11 @@ function run(cwd, command, args, options = {}) {
     timeout: 30_000, maxBuffer: 16 * 1024 * 1024, ...options, env });
 }
 
-function git(cwd, args) {
+function git(cwd, args, options) {
   // No automatic gc/maintenance: fetch would otherwise prune old worktree registrations,
   // so even a dry run changed the repo.
   return run(cwd, 'git', ['--no-optional-locks', '--no-replace-objects',
-    '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', ...args]);
+    '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', ...args], options);
 }
 
 function out(cwd, args) {
