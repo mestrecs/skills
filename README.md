@@ -16,13 +16,26 @@ Five skills for running several AI coding chats on one repo. Deliver changes in 
 
 *Real run, shortened: two chats, one repo, same moment. The late chat waits for the lock, re-tests on the new base, then merges.*
 
+## The five skills at a glance
+
+| # | Skill | What it does for you | Install only this one |
+| --- | --- | --- | --- |
+| 1 | [**Parallel delivery**](#ship-in-parallel)<br/>`parallel-worktree-pr-merge-end-to-end` | Each chat gets its own worktree, a place in the test queue, a PR or MR, a cross-model review and a one-at-a-time merge, then deploy check and cleanup. | `--skill parallel-worktree-pr-merge-end-to-end` |
+| 2 | [**Codex and Gemini helpers**](#choose-who-helps-and-who-reviews)<br/>`codex-gemini-subagents-for-claude-code` | Claude Code hands subagent work to Codex or Gemini per chat, and a hook blocks Claude subagents you did not choose. | `--skill codex-gemini-subagents-for-claude-code` |
+| 3 | [**Cross-model review**](#choose-who-helps-and-who-reviews)<br/>`cross-model-code-review-codex-gemini-claude` | A different model reviews each PR, may commit small bounded fixes, and writes a verdict valid for one commit. | `--skill cross-model-code-review-codex-gemini-claude` |
+| 4 | [**Model routing**](#choose-who-helps-and-who-reviews)<br/>`claude-code-subagent-model-routing` | Claude subagents run on Haiku for search and Sonnet for judgment; Opus only on the third attempt, enforced by a hook. | `--skill claude-code-subagent-model-routing` |
+| 5 | [**Repo cleanup**](#keep-the-repo-clean) &nbsp;*new in v0.4.0*<br/>`stale-worktree-branch-pr-cleanup` | One sweep finds merged worktrees and branches, old PRs or MRs, orphan folders, lagging submodule pointers and deploy drift. Previews first, removes only what is safe. | `--skill stale-worktree-branch-pr-cleanup` |
+
+Each skill works on its own. Together they cover the whole life of a change: start in a worktree, get help from another model, get reviewed by another model, merge, and sweep up afterwards.
+
 ## Quick start
 
 ```bash
 npx skills add mestrecs/skills        # installer needs Node 22.20+; on Node 20, use the plugin or copy route below
-# or one skill: npx skills add mestrecs/skills --skill codex-gemini-subagents-for-claude-code
+# or one skill: npx skills add mestrecs/skills --skill stale-worktree-branch-pr-cleanup
 # open your agent (Claude Code, Codex, Gemini CLI) in your repo
 # ask it to work; on first use the skill sets itself up (writes .parallel-pr.json)
+# when the chats are done, ask: "clean up stale worktrees and merged branches"
 ```
 
 ```mermaid
@@ -39,7 +52,7 @@ flowchart LR
     R -- no --> M
     X --> M[merge queue<br/>one at a time<br/>branch up to date]
     M --> D[deploy +<br/>health check]
-    D --> CL[cleanup]
+    D --> CL[cleanup sweep<br/>worktrees, branches,<br/>old PRs]
 ```
 
 ## Skills
@@ -176,13 +189,13 @@ Inside a session, the same thing is `/plugin marketplace add mestrecs/skills` an
 <details>
 <summary><b>Claude Code, manual copy</b></summary>
 
-Copy `skills/parallel-worktree-pr-merge-end-to-end/` into `~/.claude/skills/` (all projects) or `<your-repo>/.claude/skills/` (one project).
+Copy any folder under `skills/` (for example `skills/parallel-worktree-pr-merge-end-to-end/` or `skills/stale-worktree-branch-pr-cleanup/`) into `~/.claude/skills/` (all projects) or `<your-repo>/.claude/skills/` (one project).
 </details>
 
 <details>
 <summary><b>Codex CLI</b></summary>
 
-Copy `skills/parallel-worktree-pr-merge-end-to-end/` into `~/.agents/skills/` (all projects) or `<your-repo>/.agents/skills/` (one project). Or let `npx skills` do it:
+Copy any folder under `skills/` (for example `skills/parallel-worktree-pr-merge-end-to-end/`) into `~/.agents/skills/` (all projects) or `<your-repo>/.agents/skills/` (one project). Or let `npx skills` do it:
 
 ```bash
 npx skills add mestrecs/skills -a codex
@@ -196,6 +209,7 @@ Older Codex versions read `~/.codex/skills/` instead; copy there if the skill do
 
 ```bash
 gemini skills install https://github.com/mestrecs/skills.git --path skills/parallel-worktree-pr-merge-end-to-end
+gemini skills install https://github.com/mestrecs/skills.git --path skills/stale-worktree-branch-pr-cleanup
 ```
 
 Add `--scope workspace` to keep it to one project, `--consent` to skip the confirmation. Manual route: copy the folder to `~/.gemini/skills/` or `<your-repo>/.gemini/skills/`.
@@ -210,7 +224,7 @@ Since 18 June 2026 Google serves Gemini CLI only to API-key and enterprise accou
 npx skills add mestrecs/skills -a cursor
 ```
 
-Or copy the folder to `<your-repo>/.cursor/skills/` or `~/.cursor/skills/`. Cursor also reads `.claude/skills/` and `.agents/skills/`. Invoke it with `/parallel-worktree-pr-merge-end-to-end`.
+Or copy the folder to `<your-repo>/.cursor/skills/` or `~/.cursor/skills/`. Cursor also reads `.claude/skills/` and `.agents/skills/`. Invoke a skill by name, for example `/parallel-worktree-pr-merge-end-to-end` or `/stale-worktree-branch-pr-cleanup`.
 </details>
 
 On first use the skill inspects your setup, writes `.parallel-pr.json` for you to commit and installs the project git guard for the detected CLIs when you accept setup. [Git guard installation and rules](skills/parallel-worktree-pr-merge-end-to-end/references/guard.md)
@@ -237,6 +251,7 @@ The rules and the reason behind each one are in [`method.md`](skills/parallel-wo
 
 - **superpowers `using-git-worktrees`** gives one agent an isolated worktree. It stops there. This skill starts at the worktree and goes on to tests, PR, review, merge, deploy and cleanup, and it coordinates several chats at once.
 - **Claude Code `/ship` and Claude Ship** open a PR from your branch and follow it, for one change at a time, and Claude Ship needs a team plan. Neither merges for you. This skill merges, behind a gate, and works with Codex and Gemini CLI as well.
+- **GitHub's "Automatically delete head branches"** removes the PR branch on GitHub after a merge. It leaves local worktrees and local branches behind and does not look at old PRs. **`git worktree prune`** only forgets worktrees whose folder is already gone. The cleanup skill covers all of them in one pass, with a preview first and a safety check before each removal.
 
 ## Requirements
 

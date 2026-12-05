@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "mestrecs-agent-skills",
-  "description": "Open Agent Skills for running many AI coding chats in parallel on one repository.",
+  "description": "Five open Agent Skills for running many AI coding chats in parallel on one repository: parallel delivery, Codex and Gemini helpers, cross-model review, model routing and repo cleanup.",
   "owner": {
     "name": "mestrecs",
     "url": "https://github.com/mestrecs"
