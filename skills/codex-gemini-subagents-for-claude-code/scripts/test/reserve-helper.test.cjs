@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { reserveHelper } = require('../cli-process.cjs');
+const { reserveHelper, _dropLock } = require('../cli-process.cjs');
 
 function slotsDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'helper-slots-'));
@@ -91,6 +91,14 @@ test('a live holder keeps the lock however old it is', () => withDir((dir) => {
   fs.utimesSync(lock, old, old);
   assert.throws(() => reserveHelper(dir, 1, { lockWaitMs: 0, wait: () => {} }), /lock stayed busy/);
   assert.ok(fs.existsSync(path.join(lock, process.ppid + '-held')), 'the live holder still owns the lock');
+}));
+
+// The interleaving a race test cannot force: B reads the dead owner, A takes over and
+// publishes its own lock, then B removes what it read. A's lock must survive.
+test('a late takeover of a dead owner never removes the lock another start just published', () => withDir((dir) => {
+  const lock = holdLock(dir, process.ppid); // A's new lock, live owner
+  _dropLock(lock, DEAD + '-held');           // B acting on what it read before
+  assert.ok(fs.existsSync(path.join(lock, process.ppid + '-held')), 'A still owns the lock');
 }));
 
 test('an empty lock folder (a release half done) is removed and the start goes on', () => withDir((dir) => {

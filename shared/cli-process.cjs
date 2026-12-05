@@ -155,4 +155,4 @@ function reserveHelper(dir, limit, { lockWaitMs = 15000, wait = () => sleepSync(
   }
 }
 
-module.exports = { spawnCli, spawnCliSync, killTree, reserveHelper };
+module.exports = { spawnCli, spawnCliSync, killTree, reserveHelper, _dropLock: dropLock };
