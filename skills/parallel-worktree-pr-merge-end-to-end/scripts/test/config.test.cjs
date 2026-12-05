@@ -61,6 +61,8 @@ for (const [label, repoSettings, detected, engines] of [
     { claude: { installed: true }, codex: { installed: true, authed: false }, gemini: { installed: false, authed: true } }, ['claude']],
   ['Claude alone with no detected test or base branch', { baseBranch: null, testCommand: null },
     { claude: signedIn }, ['claude']],
+  ['Codex and Claude when Gemini is installed but logged out', { baseBranch: 'trunk', testCommand: 'npm test' },
+    { claude: signedIn, codex: signedIn, gemini: { installed: true, authed: false } }, ['codex', 'claude']],
 ]) {
   test('--recommended selects ' + label + ' and passes --validate', (t) => {
     const detection = {
