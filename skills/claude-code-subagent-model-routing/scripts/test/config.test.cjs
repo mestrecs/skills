@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const cfgMod = require('../config.cjs');
 const detectMod = require('../detect.cjs');
 
@@ -165,31 +165,126 @@ test('detect runs with stubbed binaries via MODEL_ROUTER_BIN_* and checks settin
 const signedIn = { installed: true, authed: true };
 for (const [label, detected, engines, geminiCli] of [
   ['all installed and signed-in engines', { claude: signedIn, codex: signedIn, gemini: signedIn, agy: signedIn }, ['codex', 'gemini', 'claude'], 'gemini'],
-  ['Claude alone when other engines are unavailable', { claude: signedIn, codex: { installed: true, authed: false }, gemini: { installed: false, authed: true } }, ['claude'], 'gemini'],
+  ['Claude alone when other engines are unavailable', { claude: { installed: true, authed: false }, codex: { installed: true, authed: false }, gemini: { installed: false, authed: true } }, ['claude'], 'gemini'],
   ['Antigravity when Gemini CLI is signed out', { claude: signedIn, gemini: { installed: true, authed: false }, agy: signedIn }, ['gemini', 'claude'], 'agy'],
 ]) {
   test('--recommended selects ' + label + ' and passes --validate', (t) => {
-    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'recommended-config-'));
-    t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-    const configScript = path.resolve(__dirname, '../config.cjs');
-    const runConfig = (...args) => execFileSync(process.execPath, [configScript, ...args], { encoding: 'utf8' });
-    const detectFile = path.join(temp, 'detect.json');
-    const configFile = path.join(temp, 'config.json');
-    const detection = { engines: detected, connectors: { claudeOnly: ['fixture-connector'] } };
-    fs.writeFileSync(detectFile, JSON.stringify(detection));
-    const output = runConfig('--recommended', '--detect', detectFile);
+    const detection = {
+      engines: detected,
+      fixtureEnvironmentValue: 'fixture-private-value',
+      connectors: { claudeOnly: ['fixture-connector'] },
+    };
+    const { configFile, detectFile, run } = recommendationFixture(t, JSON.stringify(detection));
+    const output = run('--recommended', '--detect', detectFile);
+    assert.strictEqual(fs.existsSync(configFile), false);
     const cfg = JSON.parse(output);
-    assert.deepStrictEqual(cfg.engines, engines);
-    assert.strictEqual(cfg.defaults.helper, 'claude');
-    assert.strictEqual(cfg.defaults.reviewer, engines[0]);
-    assert.deepStrictEqual(cfg.fallback, engines.filter((engine) => engine !== 'gemini'));
-    assert.strictEqual(cfg.gemini.cli, geminiCli);
-    assert.strictEqual(cfg.codex.accounts, undefined);
-    assert.deepStrictEqual(cfg.switchOn, cfgMod.DEFAULTS.switchOn);
-    assert.deepStrictEqual(cfg.guard, cfgMod.DEFAULTS.guard);
-    assert.deepStrictEqual(cfg.modelRouting, cfgMod.DEFAULTS.modelRouting);
+    assert.deepStrictEqual(cfg, {
+      ...cfgMod.DEFAULTS,
+      engines,
+      defaults: { helper: 'claude', reviewer: engines[0] },
+      fallback: engines.filter((engine) => engine !== 'gemini'),
+      gemini: { ...cfgMod.DEFAULTS.gemini, cli: geminiCli },
+    });
     assert.deepStrictEqual(cfgMod.validateConfig(cfg), []);
     fs.writeFileSync(configFile, output);
-    assert.deepStrictEqual(JSON.parse(runConfig('--validate', configFile)), cfg);
+    assert.deepStrictEqual(JSON.parse(run('--validate', configFile)), cfg);
   });
 }
+
+function recommendationFixture(t, input) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'recommended-config-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const configScript = path.resolve(__dirname, '../config.cjs');
+  const detectFile = path.join(temp, 'detect.json');
+  const configFile = path.join(temp, 'config.json');
+  fs.writeFileSync(detectFile, input);
+  const options = { encoding: 'utf8', env: { ...process.env, ENGINE_SWITCH_HOME: temp } };
+  const run = (...args) => execFileSync(process.execPath, [configScript, ...args], options);
+  const runRecommended = (...args) => {
+    const result = spawnSync(process.execPath,
+      [configScript, '--recommended', '--detect', detectFile, ...args], options);
+    if (result.error) throw result.error;
+    return result;
+  };
+  return { temp, configFile, detectFile, run, runRecommended };
+}
+
+for (const [label, detection, message] of [
+  ['malformed detection', '{"engines": fixture-private-value', 'detection file must be a JSON object'],
+  ['missing engines', JSON.stringify({}), 'detection JSON must include engines'],
+  ['no eligible engine', JSON.stringify({ engines: {
+    claude: { installed: false, authed: true },
+    codex: { installed: true, authed: false },
+    gemini: { installed: false, authed: true },
+  } }), 'No engine is installed and logged in. Install or log in to one, or choose Adjust each setting.'],
+]) {
+  test('--recommended rejects ' + label + ' with a single diagnostic', (t) => {
+    const { configFile, runRecommended } = recommendationFixture(t, detection);
+    for (const args of [[], ['--write']]) {
+      const result = runRecommended(...args);
+      assert.strictEqual(result.status, 2);
+      assert.strictEqual(result.stdout, '');
+      assert.strictEqual(result.stderr.trimEnd(), message);
+      assert.strictEqual(fs.existsSync(configFile), false);
+    }
+  });
+}
+
+test('--recommended --write creates and overlays config with stable bytes', (t) => {
+  const detection = {engines: { claude: { installed: true, authed: false } } };
+  const { temp, configFile, detectFile, run, runRecommended } = recommendationFixture(t, JSON.stringify(detection));
+  const write = () => run('--recommended', '--write', '--detect', detectFile).trim();
+  assert.strictEqual(write(), configFile);
+  const recommended = {
+    engines: ['claude'], defaults: { helper: 'claude', reviewer: 'claude' }, fallback: ['claude'],
+  };
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(configFile, 'utf8')), recommended);
+
+  const existing = {
+    newChatsMode: 'all-chats',
+    defaults: { helper: 'codex', profile: 'fixture-profile' },
+    switchOn: { maxWindowPct: 73 },
+    codex: { accounts: [{ name: 'rotation', home: path.join(temp, 'codex-rotation') }] },
+    gemini: { cli: 'agy', effort: 'high' },
+    guard: { toolExceptions: ['fixture-tool'] },
+    otherSkill: { setting: 'fixture-only' },
+  };
+  const before = '\uFEFF' + JSON.stringify(existing);
+  fs.writeFileSync(configFile, before, 'utf8');
+  const preview = runRecommended();
+  assert.strictEqual(preview.status, 0);
+  assert.strictEqual(JSON.parse(preview.stdout).otherSkill, undefined);
+  assert.strictEqual(preview.stdout.includes('fixture-only'), false);
+  assert.strictEqual(fs.readFileSync(configFile, 'utf8'), before);
+
+  const staged = configFile + '.lock';
+  fs.writeFileSync(staged, 'another writer');
+  const busy = runRecommended('--write');
+  assert.strictEqual(busy.status, 2);
+  assert.strictEqual(busy.stdout, '');
+  assert.match(busy.stderr, /Config write already in progress/);
+  assert.strictEqual(fs.readFileSync(staged, 'utf8'), 'another writer');
+  assert.strictEqual(fs.readFileSync(configFile, 'utf8'), before);
+  fs.unlinkSync(staged);
+
+  assert.strictEqual(write(), configFile);
+  const saved = fs.readFileSync(configFile);
+  assert.deepStrictEqual(JSON.parse(saved.toString('utf8')), {
+    ...existing,
+    ...recommended,
+    defaults: { ...existing.defaults, ...recommended.defaults },
+  });
+  run('--validate', configFile);
+  assert.strictEqual(write(), configFile);
+  assert.deepStrictEqual(fs.readFileSync(configFile), saved);
+  assert.strictEqual(fs.existsSync(staged), false);
+
+  const invalid = JSON.stringify({ ...existing, version: 2 });
+  fs.writeFileSync(configFile, invalid, 'utf8');
+  const rejected = runRecommended('--write');
+  assert.strictEqual(rejected.status, 2);
+  assert.strictEqual(rejected.stdout, '');
+  assert.match(rejected.stderr, /version must be 1/);
+  assert.strictEqual(fs.readFileSync(configFile, 'utf8'), invalid);
+  assert.strictEqual(fs.existsSync(staged), false);
+});

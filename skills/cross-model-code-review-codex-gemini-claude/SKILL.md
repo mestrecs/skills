@@ -35,9 +35,11 @@ On first use or when the user asks to reconfigure, run the setup interview befor
    - Concurrent reviews per engine and the review timeout.
    - GitHub CLI sign-in status if the user needs PR reviews.
 
-   Ask **Use the recommended setup?** with **Yes, recommended (Recommended)** and **Adjust each setting** using the existing per-tool asking method in the setup reference. On **Yes, recommended (Recommended)**, use the preview as described there and skip to step 4. On **Adjust each setting**, confirm or correct the findings and continue with the original interview.
+   If the preview succeeds, ask **Use the recommended setup?** with **Yes, recommended (Recommended)** and **Adjust each setting** using the existing per-tool asking method in the setup reference. If no engine qualifies, give the CLI message and offer **Adjust each setting**.
+
+   On **Yes, recommended (Recommended)**, run `node scripts/config.cjs --recommended --write` with the same `--detect <file.json>` used for the preview. Validate with `node scripts/config.cjs --validate "<printed path>"` and report that path. Continue to step 4. On **Adjust each setting**, confirm or correct the findings and continue with the original interview.
 3. Ask Round 1 and Round 2 questions: available engines, default reviewer (`codex` recommended) and new-chat mode, ordered chain (recommend Codex first, Gemini second, Claude Sonnet last), ceiling thresholds and mid-run watchdog, max concurrent reviews per engine (default `3`), shared-account share %, and guard-hook settings if used.
-4. Write `~/.engine-switch/config.json`, validate with `node scripts/config.cjs --validate ~/.engine-switch/config.json`, print a one-screen summary, and check the guard hook if Claude Code subagent enforcement is enabled.
+4. After the full interview, save and validate the answers as described in the setup reference. On either path, print a one-screen summary and check the guard hook if Claude Code subagent enforcement is enabled.
 
 Optional Codex account rotation uses `codex.accounts` in the user config. Sign in to each separate Codex home yourself using the commands in `references/setup.md`. The skill never signs in or handles credentials.
 

@@ -20,23 +20,23 @@ If a selected CLI is missing or not signed in, show its official link and comman
 
 ## Step 1: Choose the setup
 
-Capture the detection JSON from Step 0 in an OS temp file. Run `node scripts/config.cjs --recommended --detect <file.json>` and keep the generated JSON for the finish step. Running `node scripts/config.cjs --recommended` without a file runs detection again.
+Capture the detection JSON from Step 0 in an OS temp file. Run `node scripts/config.cjs --recommended --detect <file.json>` for a read-only preview. Running `node scripts/config.cjs --recommended` without a file runs detection again.
 
-Keep engines reported as both installed and signed in, with Claude-only settings when no engine qualifies. Prefer the default `gemini` CLI and use `agy` when it is the only signed-in Gemini CLI.
+Claude qualifies when installed. Other engines must be installed and signed in. If no engine qualifies, show the CLI message and offer **Adjust each setting**. Prefer the default `gemini` CLI and use `agy` when it is the only signed-in Gemini CLI.
 
-Show 3–6 lines from the preview and the detection result before asking.
+Show 3–6 lines from the preview and the detection result before asking. The preview uses schema defaults for settings outside the recommendation. Existing values for those settings carry over when saving.
 
 - Enabled engines, chosen Gemini CLI if enabled, and the default reviewer and review order.
 - Short-window and weekly quota ceilings and whether the mid-run watchdog is on.
 - Concurrent reviews per engine and the review timeout.
 - GitHub CLI sign-in status if the user needs PR reviews.
 
-Ask **Use the recommended setup?** using the existing per-tool method below. Show these two options in order.
+If the preview succeeds, ask **Use the recommended setup?** using the existing per-tool method below. Show these two options in order.
 
 1. **Yes, recommended (Recommended)**
 2. **Adjust each setting**
 
-On **Yes, recommended (Recommended)**, use the generated JSON to save the config in the finish step below. If a shared file already exists, preserve top-level settings owned by other skills and replace the sections supplied by the preview. Pass the resulting JSON as a single argument to `node scripts/config.cjs --write <json>`. Validate the path printed by `--write`. Follow the finish steps below for the one-screen summary and any applicable agent or hook steps. Verify an existing hook in place and provide registration instructions only when it is missing.
+On **Yes, recommended (Recommended)**, run `node scripts/config.cjs --recommended --write` with the same `--detect <file.json>` used for the preview. Validate with `node scripts/config.cjs --validate "<printed path>"` and report that path. Use the validated settings for the one-screen summary and follow the applicable agent and hook steps below. Verify an existing hook in place and provide registration instructions only when it is missing.
 
 If they choose **Adjust each setting**, confirm or correct the detection findings and ask the original rounds below.
 
@@ -102,10 +102,7 @@ Always show the default value that will be used if the user skips a question, an
 
 ## Finish: write config, validate, and verify hook
 
-1. Merge these answers into `~/.engine-switch/config.json`, retaining other skills' settings. Write it (comment-free JSON; example: `examples/engine-switch.config.json`) and validate it:
-   ```bash
-   node scripts/config.cjs --validate ~/.engine-switch/config.json
-   ```
+1. After the full interview, merge the answers into the shared config, retaining other skills' settings. Use `node scripts/config.cjs --write <json>` to save it and `node scripts/config.cjs --validate "<printed path>"` to validate it. Example: `examples/engine-switch.config.json`.
 2. Show a one-screen summary of enabled engines, default reviewer, fallback chain, quota thresholds, and max concurrent reviews.
 3. If the user also uses the `PreToolUse` guard hook in Claude Code (`codex-gemini-subagents-for-claude-code`), print the `settings.json` snippet (`matcher: "Agent|Task|Workflow|Bash|PowerShell|Monitor"`, command `node "<subagents-skill-dir>/scripts/hooks/engine-guard.cjs"`) and verify it exits `0` on sample JSON stdin.
 

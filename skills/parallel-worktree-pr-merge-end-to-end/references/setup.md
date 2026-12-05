@@ -17,23 +17,23 @@ Show it in plain words ("repo owner/name, base main, tests with `npm test`, GitH
 
 ## Step 1: Choose the setup
 
-Capture the detection JSON from Step 0 in an OS temp file. Run `node scripts/config.cjs --recommended --detect <file.json>` and keep the generated JSON for the finish step. Running `node scripts/config.cjs --recommended` without a file runs detection again.
+Capture the detection JSON from Step 0 in an OS temp file. Run `node scripts/config.cjs --recommended --detect <file.json>` for a read-only preview. Running `node scripts/config.cjs --recommended` without a file runs detection again.
 
-Keep engines reported as both installed and signed in, with Claude-only settings when no engine qualifies. If detection cannot identify a GitHub `owner/name`, explain that the recommended config needs it and use the full interview to supply it.
+Claude qualifies when installed. Other engines must be installed and signed in. If no engine qualifies, show the CLI message and offer **Adjust each setting**. If detection cannot identify a GitHub `owner/name`, explain that the recommended config needs it and use the full interview to supply it.
 
-Show 3–6 lines from the preview and the detection result before asking.
+Show 3–6 lines from the preview and the detection result before asking. The preview uses schema defaults for settings outside the recommendation. Existing values for those settings carry over when saving.
 
-- Repository, base branch and detected test command, or that no test command was found.
+- Repository, base branch and detected test command. If there is no test command, say "No test command found: merges will not run a local test suite."
 - Reviewer and helper order and quota ceilings for enabled external reviewers.
-- Review rule and whether any paths trigger a required review.
+- Review rule and the paths that require review. For the critical-path rule with an empty list, say "Required review: none, no critical paths set."
 - Concurrent test and review slots and the deploy mode.
 
-Ask **Use the recommended setup?** using the existing per-tool method below. Show these two options in order.
+If the preview succeeds, ask **Use the recommended setup?** using the existing per-tool method below. Show these two options in order.
 
 1. **Yes, recommended (Recommended)**
 2. **Adjust each setting**
 
-On **Yes, recommended (Recommended)**, use the generated JSON verbatim to write `.parallel-pr.json` at the repo root in the finish step. Validate it with `node scripts/config.cjs --validate <repo-root>/.parallel-pr.json` before showing the summary.
+On **Yes, recommended (Recommended)**, run `node scripts/config.cjs --recommended --write` with the same `--detect <file.json>` used for the preview. Validate with `node scripts/config.cjs --validate "<printed path>"` and report that path. Show the one-screen summary from the saved settings and ask the person to commit the config.
 
 If they choose **Adjust each setting**, confirm or correct the detection findings and ask the original rounds below.
 

@@ -59,7 +59,7 @@ function isObj(x) {
 
 // Objects merge key by key; arrays and scalars from extra replace base.
 function mergeDeep(base, extra) {
-  const out = Array.isArray(base) ? base.slice() : Object.assign({}, base);
+  const out = Array.isArray(base) ? base.slice() : { ...base };
   for (const k of Object.keys(extra || {})) {
     if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
     if (isObj(extra[k]) && isObj(base[k])) out[k] = mergeDeep(base[k], extra[k]);
@@ -168,7 +168,7 @@ function validateConfig(cfg) {
   return errors;
 }
 
-function readConfigFile(file) {
+function readConfigFile(file, label = 'config') {
   let raw;
   try {
     raw = fs.readFileSync(file, 'utf8');
@@ -178,7 +178,7 @@ function readConfigFile(file) {
   }
   let cfg;
   try { cfg = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch (_) {}
-  if (!isObj(cfg)) throw Object.assign(new Error('config must be a JSON object'), { code: 'BADCONFIG' });
+  if (!isObj(cfg)) throw Object.assign(new Error(label + ' must be a JSON object'), { code: 'BADCONFIG' });
   return cfg;
 }
 
@@ -237,29 +237,68 @@ function resolveAuditLogPath(auditLog, home) {
   return path.resolve(raw);
 }
 
-function recommendedConfig(detection) {
+function recommendedSettings(detection) {
   if (!isObj(detection?.engines)) throw new Error('detection JSON must include engines');
-  const available = (name) => detection.engines[name]?.installed === true && detection.engines[name]?.authed === true;
+  const available = (name) => detection.engines[name]?.installed === true &&
+    (name === 'claude' || detection.engines[name]?.authed === true);
   const geminiCli = KNOWN_GEMINI_CLIS.find(available);
   const engines = DEFAULTS.engines.filter((engine) => engine === 'gemini' ? geminiCli : available(engine));
-  if (!engines.length) engines.push(DEFAULTS.defaults.helper);
+  if (!engines.length) throw new Error('No engine is installed and logged in. Install or log in to one, or choose Adjust each setting.');
   const fallback = DEFAULTS.fallback.filter((engine) => engines.includes(engine));
   const preferred = (engine) => engines.includes(engine) ? engine : engines[0];
-  return assertValidConfig(mergeDeep(DEFAULTS, {
+  return {
     engines,
     defaults: { helper: preferred(DEFAULTS.defaults.helper), reviewer: preferred(DEFAULTS.defaults.reviewer) },
     fallback: fallback.length ? fallback : engines,
-    gemini: { cli: geminiCli || DEFAULTS.gemini.cli },
-  }));
+    ...(geminiCli && { gemini: { cli: geminiCli } }),
+  };
+}
+
+function writeRecommended(dest, recommendation) {
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  // The sibling file also locks the read/merge/write against other recommendation writers.
+  const staged = dest + '.lock';
+  let fd;
+  try {
+    fd = fs.openSync(staged, 'wx', 0o600);
+  } catch (err) {
+    if (err.code === 'EEXIST') throw new Error('Config write already in progress (' + staged + '). Retry after it finishes. If no setup is running, a crash left it behind: delete that file and retry.');
+    throw err;
+  }
+  try {
+    try {
+      const existing = readConfigFile(dest) || {};
+      const updated = mergeDeep(existing, recommendation);
+      assertValidConfig(mergeDeep(DEFAULTS, updated));
+      fs.writeFileSync(fd, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(staged, dest);
+  } catch (err) {
+    fs.rmSync(staged, { force: true });
+    throw err;
+  }
+  return dest;
 }
 
 function main(argv) {
   const args = argv || [];
   if (args[0] === '--recommended') {
-    const fromFile = args.length === 3 && args[1] === '--detect' && !args[2].startsWith('--');
-    if (!fromFile && args.length !== 1) throw new Error('usage: config.cjs --recommended [--detect <file.json>]');
-    const detection = fromFile ? readConfigFile(args[2]) : require('./detect.cjs').detect();
-    console.log(JSON.stringify(recommendedConfig(detection), null, 2));
+    const options = args.slice(1);
+    const writeIndex = options.indexOf('--write');
+    const write = writeIndex !== -1;
+    if (write) options.splice(writeIndex, 1);
+    const fromFile = options.length === 2 && options[0] === '--detect' && !options[1].startsWith('--');
+    if (!fromFile && options.length) throw new Error('usage: config.cjs --recommended [--write] [--detect <file.json>]');
+    const detection = fromFile ? readConfigFile(options[1], 'detection file') : require('./detect.cjs').detect();
+    if (!detection) throw new Error('detection file not found');
+    const recommendation = recommendedSettings(detection);
+    if (write) {
+      console.log(writeRecommended(path.resolve(globalConfigPath()), recommendation));
+    } else {
+      console.log(JSON.stringify(assertValidConfig(mergeDeep(DEFAULTS, recommendation)), null, 2));
+    }
     return 0;
   }
   if (args[0] === '--validate' && args[1]) {

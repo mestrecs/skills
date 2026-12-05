@@ -23,7 +23,7 @@ Use this skill when:
 
 ## First-run setup
 
-If `~/.engine-switch/config.json` does not exist (or the user says `"reconfigure"`), run the setup interview before installing or enabling optional features. Full questions, defaults, and config keys are in `references/setup.md`.
+If detection reports that the shared config is missing (or the user says `"reconfigure"`), run the setup interview before installing or enabling optional features. Full questions, defaults, and config keys are in `references/setup.md`.
 
 1. Run `node scripts/detect.cjs` (read-only). Show installed CLIs (`claude`, `codex`, `gemini`, `agy`), config status, hook presence, and whether the lean agent file is installed.
 2. Generate the preview with `node scripts/config.cjs --recommended` using the detection result as described in [the setup reference](references/setup.md). Show 3–6 lines before asking.
@@ -32,9 +32,11 @@ If `~/.engine-switch/config.json` does not exist (or the user says `"reconfigure
    - Search model, normal and retry effort, the Opus attempt and the retry limit.
    - Whether the lean helper and guard exceptions are enabled.
 
-   Ask **Use the recommended setup?** with **Yes, recommended (Recommended)** and **Adjust each setting** using the existing per-tool asking method in the setup reference. On **Yes, recommended (Recommended)**, use the preview as described there and skip to step 4. On **Adjust each setting**, confirm or correct the findings and continue with the original interview.
+   If the preview succeeds, ask **Use the recommended setup?** with **Yes, recommended (Recommended)** and **Adjust each setting** using the existing per-tool asking method in the setup reference. If no engine qualifies, give the CLI message and offer **Adjust each setting**.
+
+   On **Yes, recommended (Recommended)**, run `node scripts/config.cjs --recommended --write` with the same `--detect <file.json>` used for the preview. Validate with `node scripts/config.cjs --validate "<printed path>"` and report that path. Continue to step 4. On **Adjust each setting**, confirm or correct the findings and continue with the original interview.
 3. Ask Round 1 and Round 2 questions (model-routing policy, lean helper toggle — off by default — plus shared engine-switch defaults).
-4. Write `~/.engine-switch/config.json`, validate with `node scripts/config.cjs --validate ~/.engine-switch/config.json`, print the `settings.json` hook snippet (`matcher: "Agent|Task"`), and verify `scripts/hooks/model-router.cjs` runs cleanly against sample JSON stdin.
+4. After the full interview, save and validate the answers as described in the setup reference. On either path, print the `settings.json` hook snippet (`matcher: "Agent|Task"`) and verify `scripts/hooks/model-router.cjs` runs cleanly against sample JSON stdin.
 
 ## Routing rules at a glance
 

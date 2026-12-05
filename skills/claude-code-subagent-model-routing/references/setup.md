@@ -19,23 +19,23 @@ If a chosen CLI is missing or not signed in, show its official setup command and
 
 ## Step 1: Choose the setup
 
-Capture the detection JSON from Step 0 in an OS temp file. Run `node scripts/config.cjs --recommended --detect <file.json>` and keep the generated JSON for the finish step. Running `node scripts/config.cjs --recommended` without a file runs detection again.
+Capture the detection JSON from Step 0 in an OS temp file. Run `node scripts/config.cjs --recommended --detect <file.json>` for a read-only preview. Running `node scripts/config.cjs --recommended` without a file runs detection again.
 
-Keep engines reported as both installed and signed in, with Claude-only settings when no engine qualifies. Prefer the default `gemini` CLI and use `agy` when it is the only signed-in Gemini CLI.
+Claude qualifies when installed. Other engines must be installed and signed in. If no engine qualifies, show the CLI message and offer **Adjust each setting**. Prefer the default `gemini` CLI and use `agy` when it is the only signed-in Gemini CLI.
 
-Show 3–6 lines from the preview and the detection result before asking.
+Show 3–6 lines from the preview and the detection result before asking. The preview uses schema defaults for settings outside the recommendation. Existing values for those settings carry over when saving.
 
 - Enabled engines, chosen Gemini CLI if enabled, and the default helper, reviewer and fallback order.
 - Quota ceilings, the mid-run watchdog and the concurrent run limits for enabled external engines.
 - Search model, normal and retry effort, the Opus attempt and the retry limit.
 - Whether the lean helper and guard exceptions are enabled.
 
-Ask **Use the recommended setup?** using the existing per-tool method below. Show these two options in order.
+If the preview succeeds, ask **Use the recommended setup?** using the existing per-tool method below. Show these two options in order.
 
 1. **Yes, recommended (Recommended)**
 2. **Adjust each setting**
 
-On **Yes, recommended (Recommended)**, use the generated JSON to save the config in the finish step below. If a shared file already exists, preserve top-level settings owned by other skills and replace the sections supplied by the preview. Pass the resulting JSON as a single argument to `node scripts/config.cjs --write <json>`. Validate the path printed by `--write`. Follow the finish steps below for the one-screen summary and any applicable agent or hook steps. Verify an existing hook in place and provide registration instructions only when it is missing.
+On **Yes, recommended (Recommended)**, run `node scripts/config.cjs --recommended --write` with the same `--detect <file.json>` used for the preview. Validate with `node scripts/config.cjs --validate "<printed path>"` and report that path. Use the validated settings for the one-screen summary and follow the applicable agent and hook steps below. Verify an existing hook in place and provide registration instructions only when it is missing.
 
 If they choose **Adjust each setting**, confirm or correct the detection findings and ask the original rounds below.
 
@@ -91,10 +91,7 @@ Always show the default value that will be used if the user skips a question, an
 
 ## Finish: write config, optional lean agent, install hook, and verify
 
-1. Merge these answers into `~/.engine-switch/config.json`, retaining other skills' settings. Write it (comment-free JSON; example: `examples/engine-switch.config.json`) and validate it:
-   ```bash
-   node scripts/config.cjs --validate ~/.engine-switch/config.json
-   ```
+1. After the full interview, merge the answers into the shared config, retaining other skills' settings. Use `node scripts/config.cjs --write <json>` to save it and `node scripts/config.cjs --validate "<printed path>"` to validate it. Example: `examples/engine-switch.config.json`.
 2. If the user opted into `leanHelper.enabled: true`, copy `agents/helper.md` to `~/.claude/agents/helper.md` (or `<repo>/.claude/agents/helper.md`) and remind them that only new chats (or after `/clear`) will see `helper`.
 3. Show a one-screen summary of the model-routing rules and engine-switch defaults.
 4. Ask the user to add the `PreToolUse` hook to `~/.claude/settings.json` (or `.claude/settings.json` in the repo), replacing `<skill-dir>` with the absolute path to this skill.

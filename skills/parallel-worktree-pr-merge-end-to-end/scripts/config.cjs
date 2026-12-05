@@ -44,8 +44,9 @@ function isObj(x) {
 
 // Objects merge key by key; arrays and scalars from the user replace the default.
 function mergeDeep(base, extra) {
-  const out = Array.isArray(base) ? base.slice() : Object.assign({}, base);
+  const out = Array.isArray(base) ? base.slice() : { ...base };
   for (const k of Object.keys(extra || {})) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
     if (isObj(extra[k]) && isObj(base[k])) out[k] = mergeDeep(base[k], extra[k]);
     else out[k] = extra[k];
   }
@@ -125,7 +126,7 @@ function loadConfig(root) {
     err.code = 'NOCONFIG';
     throw err;
   }
-  const user = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const user = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   const cfg = mergeDeep(DEFAULTS, user);
   const errors = validateConfig(cfg);
   if (errors.length) {
@@ -151,23 +152,29 @@ function resolveWorktreeDir(mainRootPath, cfg) {
   return path.resolve(mainRootPath, cfg.worktreeDir.replace(/<repo>/g, name));
 }
 
-function recommendedConfig(detection) {
+function recommendedSettings(detection) {
   if (!isObj(detection?.engines)) throw new Error('detection JSON must include engines');
   const engines = ['codex', 'gemini', 'claude'].filter((engine) => (
-    detection.engines[engine]?.installed === true && detection.engines[engine]?.authed === true
+    detection.engines[engine]?.installed === true &&
+    (engine === 'claude' || detection.engines[engine]?.authed === true)
   ));
-  return mergeDeep(DEFAULTS, {
+  if (!engines.length) throw new Error('No engine is installed and logged in. Install or log in to one, or choose Adjust each setting.');
+  return {
     repo: detection.repo,
     baseBranch: detection.baseBranch || DEFAULTS.baseBranch,
     testCommand: detection.testCommand ?? DEFAULTS.testCommand,
-    review: { engines: engines.length ? engines : DEFAULTS.review.engines },
-    helpers: { engines: engines.length ? engines : DEFAULTS.helpers.engines },
-  });
+    review: { engines },
+    helpers: { engines },
+  };
 }
 
-function readJsonObject(file, label) {
+function readJsonObject(file, label, allowMissing = false) {
   let data;
-  try { data = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch (_) {}
+  try {
+    data = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (err) {
+    if (allowMissing && err.code === 'ENOENT') return null;
+  }
   if (!isObj(data)) throw new Error(label + ' must be a readable JSON object');
   return data;
 }
@@ -181,6 +188,34 @@ function checkConfig(cfg) {
   return 0;
 }
 
+function writeRecommended(dest, recommendation) {
+  // The sibling file also locks the read/merge/write against other recommendation writers.
+  const staged = dest + '.lock';
+  let fd;
+  try {
+    fd = fs.openSync(staged, 'wx', 0o600);
+  } catch (err) {
+    if (err.code === 'EEXIST') throw new Error('Config write already in progress (' + staged + '). Retry after it finishes. If no setup is running, a crash left it behind: delete that file and retry.');
+    throw err;
+  }
+  try {
+    try {
+      const existing = readJsonObject(dest, 'config file', true) || {};
+      const updated = mergeDeep(existing, recommendation);
+      const errors = validateConfig(mergeDeep(DEFAULTS, updated));
+      if (errors.length) throw new Error(errors.join('\n'));
+      fs.writeFileSync(fd, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(staged, dest);
+  } catch (err) {
+    fs.rmSync(staged, { force: true });
+    throw err;
+  }
+  return dest;
+}
+
 function main(argv) {
   if (argv[0] === '--recommended' || argv[0] === '--validate') {
     try {
@@ -188,12 +223,20 @@ function main(argv) {
         if (argv.length !== 2 || argv[1].startsWith('--')) throw new Error('usage: config.cjs --validate <file.json>');
         return checkConfig(mergeDeep(DEFAULTS, readJsonObject(argv[1], 'config file')));
       }
-      const { flags, rest } = parseFlags(argv.slice(1), { dir: 'string', detect: 'string' });
-      if (rest.length) throw new Error('usage: config.cjs --recommended [--dir <path> | --detect <file.json>]');
+      const { flags, rest } = parseFlags(argv.slice(1), { dir: 'string', detect: 'string', write: 'bool' });
+      if (rest.length || flags.dir?.startsWith('--') || flags.detect?.startsWith('--')) {
+        throw new Error('usage: config.cjs --recommended [--write] [--dir <path>] [--detect <file.json>]');
+      }
+      const cwd = path.resolve(flags.dir || process.cwd());
       const detection = flags.detect
         ? readJsonObject(flags.detect, 'detection file')
-        : require('./detect.cjs').detect(path.resolve(flags.dir || process.cwd()));
-      const cfg = recommendedConfig(detection);
+        : require('./detect.cjs').detect(cwd);
+      const recommendation = recommendedSettings(detection);
+      if (flags.write) {
+        console.log(writeRecommended(path.join(repoRoot(cwd), CONFIG_FILE), recommendation));
+        return 0;
+      }
+      const cfg = mergeDeep(DEFAULTS, recommendation);
       const status = checkConfig(cfg);
       if (status === 0) console.log(JSON.stringify(cfg, null, 2));
       return status;

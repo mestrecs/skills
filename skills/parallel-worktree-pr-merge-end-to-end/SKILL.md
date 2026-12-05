@@ -39,19 +39,21 @@ If `.parallel-pr.json` is missing at the repo root, set up first. Question wordi
 
 1. Run `node scripts/detect.cjs`. It prints JSON: repo, base branch, test command, OS, whether `gh` is installed and logged in, which engines (claude, codex, gemini) are installed and logged in, and deploy hints. Show the findings in plain words. Check the GitHub CLI and repository prerequisites in the setup reference.
 2. Generate the preview with `node scripts/config.cjs --recommended` using the detection result as described in [the setup reference](references/setup.md). Show 3–6 lines before asking.
-   - Repository, base branch and detected test command, or that no test command was found.
+   - Repository, base branch and detected test command. If there is no test command, say "No test command found: merges will not run a local test suite."
    - Reviewer and helper order and quota ceilings for enabled external reviewers.
-   - Review rule and whether any paths trigger a required review.
+   - Review rule and the paths that require review. For the critical-path rule with an empty list, say "Required review: none, no critical paths set."
    - Concurrent test and review slots and the deploy mode.
 
-   Ask **Use the recommended setup?** with **Yes, recommended (Recommended)** and **Adjust each setting** using the existing per-tool asking method below. On **Yes, recommended (Recommended)**, use the preview as described there and skip to step 5. On **Adjust each setting**, confirm or correct the findings and continue with the original interview.
+   If the preview succeeds, ask **Use the recommended setup?** with **Yes, recommended (Recommended)** and **Adjust each setting** using the existing per-tool asking method below. If no engine qualifies, give the CLI message and offer **Adjust each setting**.
+
+   On **Yes, recommended (Recommended)**, run `node scripts/config.cjs --recommended --write` with the same `--detect <file.json>` used for the preview. Validate with `node scripts/config.cjs --validate "<printed path>"` and report that path. Continue to step 5. On **Adjust each setting**, confirm or correct the findings and continue with the original interview.
 3. **Round 1** (five or six questions): which engines review (Claude itself is one option); which engines help (suggest the same); when review is required (always, critical paths only, never); where the change goes live; whether to protect the base branch (give `https://github.com/<repo>/settings/branches`); how many chats at once on this machine; language and defect log.
 4. **Round 2**, only what the answers need.
    - Claude: inform only. Reviewer is Sonnet at medium effort. Helpers use Sonnet for judgment, Haiku for search, Opus on the third try. Do not ask about quota.
    - Codex or Gemini: model, effort, quota caps (`maxWindowPct`, `maxWeekPct`) and whether the account is shared. If the CLI is missing, give the install link. Codex has no separate login command: run `codex` and pick a sign-in method.
    - Platform deploy: the health URL. VPS: host, user, path, GitHub Actions or SSH, health URL, restart window; test the connection once, read-only. Command deploy: the command and the health URL.
    - Never ask for a password, key or token in the chat.
-5. Write `.parallel-pr.json` (example: `examples/parallel-pr.config.json`), show a one-screen summary, and let the person commit it. Make sure `.gitignore` lists `node_modules` **without a trailing slash**, because inside a worktree it is a link, and `node_modules/` does not match a link.
+5. After the full interview, write `.parallel-pr.json` (example: `examples/parallel-pr.config.json`). On either path, show a one-screen summary and let the person commit the config. Make sure `.gitignore` lists `node_modules` **without a trailing slash**, because inside a worktree it is a link, and `node_modules/` does not match a link.
 
 How to ask, per tool:
 

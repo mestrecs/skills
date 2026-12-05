@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const os = require('node:os');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const h = require('./_helpers.cjs');
 const cfgMod = require('../config.cjs');
 
@@ -58,30 +58,135 @@ for (const [label, repoSettings, detected, engines] of [
   ['all installed and signed-in engines', { baseBranch: 'trunk', testCommand: 'npm test' },
     { claude: signedIn, codex: signedIn, gemini: signedIn }, ['codex', 'gemini', 'claude']],
   ['Claude alone when other engines are unavailable', { baseBranch: 'trunk', testCommand: 'npm test' },
-    { claude: signedIn, codex: { installed: true, authed: false }, gemini: { installed: false, authed: true } }, ['claude']],
+    { claude: { installed: true, authed: false }, codex: { installed: true, authed: false }, gemini: { installed: false, authed: true } }, ['claude']],
   ['Claude alone with no detected test or base branch', { baseBranch: null, testCommand: null },
     { claude: signedIn }, ['claude']],
 ]) {
   test('--recommended selects ' + label + ' and passes --validate', (t) => {
-    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'recommended-config-'));
-    t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-    const configScript = path.resolve(__dirname, '../config.cjs');
-    const runConfig = (...args) => execFileSync(process.execPath, [configScript, ...args], { encoding: 'utf8' });
-    const detectFile = path.join(temp, 'detect.json');
-    const configFile = path.join(temp, 'config.json');
-    const detection = { repo: 'acme/widgets', ...repoSettings, engines: detected };
-    fs.writeFileSync(detectFile, JSON.stringify(detection));
-    const output = runConfig('--recommended', '--detect', detectFile);
+    const detection = {
+      repo: 'acme/widgets', ...repoSettings, engines: detected,
+      fixtureEnvironmentValue: 'fixture-private-value',
+      connectors: { claudeOnly: ['fixture-connector'] },
+    };
+    const { configFile, detectFile, run } = recommendationFixture(t, JSON.stringify(detection));
+    const output = run('--recommended', '--detect', detectFile);
+    assert.strictEqual(fs.existsSync(configFile), false);
     const cfg = JSON.parse(output);
-    assert.strictEqual(cfg.repo, detection.repo);
-    assert.strictEqual(cfg.baseBranch, repoSettings.baseBranch ?? 'main');
-    assert.strictEqual(cfg.testCommand, repoSettings.testCommand);
-    assert.deepStrictEqual(cfg.review.engines, engines);
-    assert.deepStrictEqual(cfg.helpers.engines, engines);
-    assert.deepStrictEqual(cfg.parallel, cfgMod.DEFAULTS.parallel);
-    assert.deepStrictEqual(cfg.deploy, cfgMod.DEFAULTS.deploy);
+    assert.deepStrictEqual(cfg, {
+      ...cfgMod.DEFAULTS,
+      repo: 'acme/widgets',
+      baseBranch: repoSettings.baseBranch ?? 'main',
+      testCommand: repoSettings.testCommand,
+      review: { ...cfgMod.DEFAULTS.review, engines },
+      helpers: { ...cfgMod.DEFAULTS.helpers, engines },
+    });
     assert.deepStrictEqual(cfgMod.validateConfig(cfg), []);
     fs.writeFileSync(configFile, output);
-    assert.strictEqual(runConfig('--validate', configFile), '');
+    assert.strictEqual(run('--validate', configFile), '');
   });
 }
+
+function recommendationFixture(t, input) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'recommended-config-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const configScript = path.resolve(__dirname, '../config.cjs');
+  const detectFile = path.join(temp, 'detect.json');
+  const configFile = path.join(temp, cfgMod.CONFIG_FILE);
+  fs.writeFileSync(detectFile, input);
+  const options = { encoding: 'utf8', cwd: temp };
+  const run = (...args) => execFileSync(process.execPath, [configScript, ...args], options);
+  const runRecommended = (...args) => {
+    const result = spawnSync(process.execPath,
+      [configScript, '--recommended', '--detect', detectFile, ...args], options);
+    if (result.error) throw result.error;
+    return result;
+  };
+  return { temp, configFile, detectFile, run, runRecommended };
+}
+
+for (const [label, detection, message] of [
+  ['malformed detection', '{"engines": fixture-private-value', 'detection file must be a readable JSON object'],
+  ['missing engines', JSON.stringify({}), 'detection JSON must include engines'],
+  ['no eligible engine', JSON.stringify({ engines: {
+    claude: { installed: false, authed: true },
+    codex: { installed: true, authed: false },
+    gemini: { installed: false, authed: true },
+  } }), 'No engine is installed and logged in. Install or log in to one, or choose Adjust each setting.'],
+]) {
+  test('--recommended rejects ' + label + ' with a single diagnostic', (t) => {
+    const { configFile, runRecommended } = recommendationFixture(t, detection);
+    for (const args of [[], ['--write']]) {
+      const result = runRecommended(...args);
+      assert.strictEqual(result.status, 2);
+      assert.strictEqual(result.stdout, '');
+      assert.strictEqual(result.stderr.trimEnd(), message);
+      assert.strictEqual(fs.existsSync(configFile), false);
+    }
+  });
+}
+
+test('--recommended --write creates and overlays config with stable bytes', (t) => {
+  const detection = { repo: 'acme/widgets', baseBranch: 'trunk', testCommand: 'npm test', engines: { claude: { installed: true, authed: false } } };
+  const { temp, configFile, detectFile, run, runRecommended } = recommendationFixture(t, JSON.stringify(detection));
+  h.git(temp, ['init', '--quiet']);
+  const write = () => run('--recommended', '--write', '--detect', detectFile).trim();
+  assert.strictEqual(write(), configFile);
+  const recommended = {
+    repo: 'acme/widgets', baseBranch: 'trunk', testCommand: 'npm test',
+    review: { engines: ['claude'] }, helpers: { engines: ['claude'] },
+  };
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(configFile, 'utf8')), recommended);
+
+  const existing = {
+    baseBranch: 'main',
+    review: { requiredFor: 'always', criticalPaths: ['private/**'], maxParallel: 1, engines: ['codex'] },
+    helpers: { engines: ['codex'], claude: { search: 'fixture-search' } },
+    deploy: { mode: 'command', command: 'fixture-deploy' },
+    otherSkill: { setting: 'fixture-only' },
+  };
+  const before = '\uFEFF' + JSON.stringify(existing);
+  fs.writeFileSync(configFile, before, 'utf8');
+  const preview = runRecommended();
+  assert.strictEqual(preview.status, 0);
+  assert.strictEqual(JSON.parse(preview.stdout).otherSkill, undefined);
+  assert.strictEqual(preview.stdout.includes('fixture-only'), false);
+  assert.strictEqual(fs.readFileSync(configFile, 'utf8'), before);
+
+  const staged = configFile + '.lock';
+  fs.writeFileSync(staged, 'another writer');
+  const busy = runRecommended('--write');
+  assert.strictEqual(busy.status, 2);
+  assert.strictEqual(busy.stdout, '');
+  assert.match(busy.stderr, /Config write already in progress/);
+  assert.strictEqual(fs.readFileSync(staged, 'utf8'), 'another writer');
+  assert.strictEqual(fs.readFileSync(configFile, 'utf8'), before);
+  fs.unlinkSync(staged);
+
+  assert.strictEqual(write(), configFile);
+  const saved = fs.readFileSync(configFile);
+  assert.deepStrictEqual(JSON.parse(saved.toString('utf8')), {
+    ...existing,
+    ...recommended,
+    review: { ...existing.review, ...recommended.review },
+    helpers: { ...existing.helpers, ...recommended.helpers },
+  });
+  run('--validate', configFile);
+  assert.strictEqual(write(), configFile);
+  assert.deepStrictEqual(fs.readFileSync(configFile), saved);
+  assert.strictEqual(fs.existsSync(staged), false);
+
+  const invalid = JSON.stringify({ ...existing, version: 2 });
+  fs.writeFileSync(configFile, invalid, 'utf8');
+  const rejected = runRecommended('--write');
+  assert.strictEqual(rejected.status, 2);
+  assert.strictEqual(rejected.stdout, '');
+  assert.match(rejected.stderr, /version must be 1/);
+  assert.strictEqual(fs.readFileSync(configFile, 'utf8'), invalid);
+  assert.strictEqual(fs.existsSync(staged), false);
+});
+
+test('loadConfig accepts a UTF-8 BOM', (t) => {
+  const { temp, configFile } = recommendationFixture(t, '{}');
+  fs.writeFileSync(configFile, '\uFEFF' + JSON.stringify({ repo: 'acme/widgets' }));
+  assert.strictEqual(cfgMod.loadConfig(temp).repo, 'acme/widgets');
+});
