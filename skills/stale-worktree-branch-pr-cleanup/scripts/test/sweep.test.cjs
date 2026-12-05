@@ -225,6 +225,20 @@ test('apply prunes only the refs that origin maps', (t) => {
   assert.equal(gitResult(w.repo, 'show-ref', '--verify', '--quiet', 'refs/remotes/origin/rescue').status, 0);
 });
 
+test('apply never prunes local branches mapped by origin and always refreshes the base', (t) => {
+  const w = world(t);
+  git(w.repo, 'config', '--replace-all', 'remote.origin.fetch', '+refs/heads/release:refs/remotes/origin/release');
+  git(w.origin, 'update-ref', 'refs/heads/release', w.base);
+  git(w.repo, 'config', '--add', 'remote.origin.fetch', '+refs/heads/rescue/*:refs/heads/rescue/*');
+  const unmerged = git(w.repo, 'commit-tree', w.base + '^{tree}', '-p', w.base, '-m', 'local only work');
+  git(w.repo, 'update-ref', 'refs/heads/rescue/local', unmerged);
+  const newBase = git(w.origin, 'commit-tree', w.base + '^{tree}', '-p', w.base, '-m', 'base moved');
+  git(w.origin, 'update-ref', 'refs/heads/main', newBase);
+  assert.equal(run(w, ['--apply']).status, 0);
+  assert.equal(git(w.repo, 'rev-parse', 'refs/heads/rescue/local'), unmerged);
+  assert.equal(git(w.repo, 'rev-parse', 'refs/remotes/origin/main'), newBase);
+});
+
 test('holds dirty, untracked, locked, recent, ahead, rebasing, protected and current worktrees', (t) => {
   const w = world(t);
   const dirty = wt(w, 'dirty');

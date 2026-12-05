@@ -252,14 +252,15 @@ function sweep(repo, cwd, flags, add) {
   const { root, commonDir, entries } = repo;
   const fetch = ['fetch', '--no-recurse-submodules', '--no-prune-tags', '--no-tags', '--refmap='];
   const liveHeads = flags.apply ? null : remoteHeads(root);
-  // Preview needs the objects without updating any refs. Apply uses only origin's
-  // configured branch refspecs: tag mappings never prune tags, and refs that
-  // origin does not map are never pruned.
-  const branchSpecs = (out(root, ['config', '--get-all', 'remote.origin.fetch']) || '')
-    .split(/\r?\n/).filter((spec) => /^\+?refs\/heads\//.test(spec));
+  // Preview needs the objects without updating any refs. Apply prunes only
+  // origin's own tracking refs: configured specs that map into
+  // refs/remotes/origin/. Specs that write elsewhere (local branches, tags) are
+  // never used. The base branch is refreshed right after, in any case.
+  const trackingSpec = /^\+?refs\/heads\/[^:]+:refs\/remotes\/origin\/[^:]+$/;
+  const branchSpecs = (out(root, ['config', '--get-all', 'remote.origin.fetch']) || '').split(/\r?\n/)
+    .filter((spec) => trackingSpec.test(spec));
   const fetched = flags.apply ?
-    git(root, [...fetch, '--prune', 'origin',
-      ...(branchSpecs.length ? branchSpecs : ['+refs/heads/*:refs/remotes/origin/*'])]) :
+    (branchSpecs.length ? git(root, [...fetch, '--prune', 'origin', ...branchSpecs]) : { status: 0 }) :
     liveHeads?.length && git(root, ['-c', 'remote.origin.followRemoteHEAD=never',
       ...fetch, '--no-prune', '--no-write-fetch-head', '--stdin', 'origin'],
     { input: [...new Set(liveHeads.map((branch) => branch.sha))].join('\n') + '\n' });
@@ -269,6 +270,11 @@ function sweep(repo, cwd, flags, add) {
   }
   const { cfg, forge: context } = loadConfig(repo);
   const baseRef = 'refs/remotes/origin/' + cfg.baseBranch;
+  if (flags.apply && git(root, [...fetch, '--no-prune', 'origin',
+    '+refs/heads/' + cfg.baseBranch + ':' + baseRef]).status !== 0) {
+    add('fetch', 'origin', 'reportOnly', 'fetch of the base branch failed. No deletions attempted');
+    return 4;
+  }
   const base = flags.apply ? commit(root, baseRef) :
     liveHeads.find((branch) => branch.name === cfg.baseBranch)?.sha;
   if (!base || (!flags.apply && commit(root, base) !== base)) throw new Error('Cannot verify the fetched origin base branch.');
