@@ -7,7 +7,7 @@ compatibility: Needs Node.js 20 or newer, git, and at least one review CLI (code
 
 # Cross-Model Code Review (Codex, Gemini, Claude)
 
-Review a pull request (merge request on GitLab) with `--pr <n>` or a local branch diff with `--base <ref>`. A different model reads the code and callers directly, may fix clear defects on the branch, and writes a verdict valid for one head commit.
+Review a pull request (merge request on GitLab) with `--pr <n>` or a local branch diff with `--base <ref>`. A different model reads the code and callers directly, may fix clear defects within a fix budget enforced by review.cjs, and writes a verdict valid for one head commit.
 
 - **Per-chat reviewer choice:** stored in `~/.engine-switch/chats/<session-id>.json` under role `reviewer`.
 - **Strict ordered fallback:** moves to the next engine **only** when the current one is missing, logged out, or proven at its quota ceiling — **never** because it is slow.

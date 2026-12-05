@@ -128,7 +128,7 @@ flowchart TD
 
 - [`parallel-worktree-pr-merge-end-to-end`](skills/parallel-worktree-pr-merge-end-to-end/SKILL.md) runs every configured test command, reports all failures together, and records stage timings. After two BLOCKs it requires the blocking work to be separated before another review.
 - [`codex-gemini-subagents-for-claude-code`](skills/codex-gemini-subagents-for-claude-code/SKILL.md) routes helpers per chat, ends coding requests with a five-case failure checklist, and keeps temporary files outside the worktree.
-- [`cross-model-code-review-codex-gemini-claude`](skills/cross-model-code-review-codex-gemini-claude/SKILL.md) checks all five failure cases in the first pass. Follow-ups reconcile prior findings, focus on the fix diff, and record unproven new out-of-diff findings as `P2-NEW`. A third review after two BLOCKs needs a verified separation.
+- [`cross-model-code-review-codex-gemini-claude`](skills/cross-model-code-review-codex-gemini-claude/SKILL.md) checks all five failure cases in the first pass. Follow-ups reconcile prior findings, focus on the fix diff, and record unproven new out-of-diff findings as `P2-NEW`. A third review after two BLOCKs needs a verified separation. Reviewer fixes must pass a configurable budget before they can be committed.
 - [`claude-code-subagent-model-routing`](skills/claude-code-subagent-model-routing/SKILL.md) picks the Claude model and effort whenever a subagent runs on Claude.
 - [`stale-worktree-branch-pr-cleanup`](skills/stale-worktree-branch-pr-cleanup/SKILL.md) sweeps across the repository after delivery and can clean up repositories that use any branch naming convention.
 

@@ -14,6 +14,7 @@ Line 1 and Line 2 must match this format:
 ```markdown
 VERDICT: APPROVE
 REVIEWED-HEAD: 0123456789abcdef0123456789abcdef01234567
+REVIEWER-FIX: none
 
 ## Findings
 - None blocking.
@@ -24,6 +25,7 @@ REVIEWED-HEAD: 0123456789abcdef0123456789abcdef01234567
 
 - Line 1: `VERDICT: APPROVE` or `VERDICT: BLOCK`. If the reviewer outputs multiple `VERDICT:` lines and any of them is `BLOCK`, `BLOCK` wins.
 - Line 2: `REVIEWED-HEAD: <sha>` — the commit SHA **after** any fixes committed by the reviewer during the review.
+- Line 3 records `REVIEWER-FIX: <sha> <files> files, +<added>/-<removed> lines` when a fix was committed, or `REVIEWER-FIX: none`. Older verdicts with only the first two header lines are valid.
 - Followed by findings with stable IDs (such as `F1`), severity (`P0` through `P3`), `file:line`, and evidence. Include checks, fixes applied, and what could not be proved.
 
 ## Findings across rounds
@@ -38,11 +40,10 @@ A verdict applies **only** to `REVIEWED-HEAD` (plus files under `reviews/` or ch
 
 ## Fix commits and safety checks
 
-The reviewer runs inside the target worktree and may fix clear defects before writing the verdict:
+The reviewer starts in a temporary Git worktree at the author's head and leaves its fixes uncommitted. The runner records the author's existing untracked paths before review.
 
-1. **Uncommitted edits:** After the reviewer exits with a usable verdict, `review.cjs` inspects `git status --porcelain -z`.
-2. **Forbidden paths:** Any edit or addition under `.git/`, `.github/`, `.githooks/`, `.claude/`, or `.codex/` is rejected (exit `1`), because hooks and CI belong to the author. Deleted or renamed files are also rejected.
-3. **Secret scan:** `review.cjs` scans the diff and untracked files for secret patterns (JWTs, `sk-...`, `ghp_...`, private key headers, `AKIA...`, Slack tokens) and environment secret values. If a match is found, nothing is committed and `review.cjs` exits `1`.
-4. **Commit:** Safe fixes are staged by explicit file path (`git add -- <files>`) and committed (`git commit -m "review: fixes by the reviewer"` without `--no-verify`).
-5. **Verdict commit:** `REVIEWED-HEAD` is read via `git rev-parse HEAD` **after** the fix commit, then the verdict file is written and committed (`git commit -m "review: PR <n> <VERDICT>"` or branch equivalent) unless `--no-commit` is passed. With that flag, fixes remain uncommitted and the verdict is BLOCK if fixes are required.
-6. **Never pushes:** `review.cjs` leaves pushing to the caller or delivery pipeline.
+1. **Safety checks.** The runner rejects forbidden paths (`.git/`, `.github/`, `.githooks/`, `.claude/`, `.codex/`, and `.env` files), deletions and renames. It scans edits, including new files, and the verdict for secret patterns and secret environment values. A secret match exits with code `1`.
+2. **Fix budget.** The runner checks tracked and new files against `review.maxFixFiles` (default 5) and `review.maxFixLines` (default 80 added plus removed lines). A replacement counts as an addition and a removal. It rejects binary changes whose lines Git cannot count. Tests under `test/`, `tests/` or `__tests__/` and names matching `*.test.*`, `*.spec.*` or `*_test.*` allow additions only.
+3. **Dependencies.** The reviewer cannot add a `package.json` or change its dependency declarations. Changes to `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `requirements*.txt`, `go.sum`, and `Cargo.lock` also exceed the budget.
+4. **Over budget.** The runner writes a `BLOCK` verdict with a `FIX-BUDGET` finding alongside the reviewer's findings. Only the verdict is committed unless `--no-commit` is set. Discarding the temporary worktree leaves the author's files, including existing untracked files, intact. The author handles the findings in the next round.
+5. **Within budget.** The runner commits the measured fixes with normal Git hooks, commits the verdict against the resulting head, and fast-forwards the author's worktree if Git can apply the result safely. With `--no-commit`, allowed fixes stay uncommitted and the verdict is `BLOCK` when there are fixes. Pushing stays with the caller or delivery pipeline.

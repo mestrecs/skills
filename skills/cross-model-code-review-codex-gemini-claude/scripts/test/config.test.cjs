@@ -190,6 +190,16 @@ test('detect runs with stubbed binaries via ENGINE_SWITCH_BIN_* and ENGINE_SWITC
 });
 
 const signedIn = { installed: true, authed: true };
+test('fix budget limits accept zero and reject invalid values', () => {
+  for (const key of ['maxFixFiles', 'maxFixLines']) {
+    const config = (value) => cfgMod.mergeDeep(cfgMod.DEFAULTS, { review: { [key]: value } });
+    assert.deepEqual(cfgMod.validateConfig(config(0)), []);
+    for (const invalid of [-1, 1.5, '5', null, Number.MAX_SAFE_INTEGER + 1]) {
+      assert.deepEqual(cfgMod.validateConfig(config(invalid)), ['review.' + key + ' must be a non-negative integer']);
+    }
+  }
+});
+
 for (const [label, detected, engines, geminiCli] of [
   ['all installed and signed-in engines', { claude: signedIn, codex: signedIn, gemini: signedIn, agy: signedIn }, ['codex', 'gemini', 'claude'], 'gemini'],
   ['Claude alone when its sign-in state is unknown', { claude: { installed: true }, codex: { installed: true, authed: false }, gemini: { installed: false, authed: true } }, ['claude'], 'gemini'],
@@ -205,6 +215,8 @@ for (const [label, detected, engines, geminiCli] of [
     const output = run('--recommended', '--detect', detectFile);
     assert.strictEqual(fs.existsSync(configFile), false);
     const cfg = JSON.parse(output);
+    assert.equal(cfg.review.maxFixFiles, 5);
+    assert.equal(cfg.review.maxFixLines, 80);
     assert.deepStrictEqual(cfg, {
       ...cfgMod.DEFAULTS,
       engines,

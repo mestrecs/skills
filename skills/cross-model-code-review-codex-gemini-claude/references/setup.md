@@ -141,6 +141,8 @@ Always show the default value that will be used if the user skips a question, an
 | `gemini.sharePct` | Number `1..100` | `100` |
 | `review.order` | Non-empty ordered list of engines | `["codex", "gemini", "claude"]` |
 | `review.maxConcurrent` | Integer `>= 1` | `3` |
+| `review.maxFixFiles` | Non-negative integer | `5` |
+| `review.maxFixLines` | Non-negative integer counting added plus removed lines | `80` |
 | `review.timeoutMinutes` | Positive number up to 35,791 | `60` |
 | `review.<engine>.maxConcurrent` | Optional integer `>= 1` | `review.maxConcurrent` |
 | `review.auditLog` | JSONL path | `~/.engine-switch/review-history.jsonl` |

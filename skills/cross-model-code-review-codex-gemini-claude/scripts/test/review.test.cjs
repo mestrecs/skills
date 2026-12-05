@@ -287,15 +287,168 @@ fs.writeFileSync(out, 'Fixed non-numeric coercion in billing.js.\\nVERDICT: APPR
     assert.strictEqual(res.status, 0, res.stderr + '\n' + res.stdout);
     const reviewFile = path.join(repo, 'reviews', 'REVIEW-PR17.md');
     assert.ok(fs.existsSync(reviewFile));
-    const parsed = r.parseReviewFile(fs.readFileSync(reviewFile, 'utf8'));
+    const report = fs.readFileSync(reviewFile, 'utf8');
+    const parsed = r.parseReviewFile(report);
     assert.strictEqual(parsed.verdict, 'APPROVE');
     // Fix commit sits between original PR head and review commit
     assert.notStrictEqual(parsed.head, head);
     const parentOfReviewCommit = git(repo, ['rev-parse', 'HEAD~1']);
     assert.strictEqual(parsed.head, parentOfReviewCommit);
+    assert.equal(report.split(/\r?\n/)[2], 'REVIEWER-FIX: ' + parentOfReviewCommit + ' 1 files, +1/-1 lines');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+function budgetFixture(t, { tracked = {}, untracked = {}, concurrent = {}, edits = {}, limits = {} } = {}) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'es-review-budget-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const { repo } = makeTempRepoWithBranch(tmp);
+  const writeFiles = (cwd, files) => {
+    for (const [file, content] of Object.entries(files)) {
+      const target = path.join(cwd, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      if (content === null) fs.unlinkSync(target);
+      else fs.writeFileSync(target, content);
+    }
+  };
+  if (Object.keys(tracked).length) {
+    writeFiles(repo, tracked);
+    git(repo, ['add', '--', ...Object.keys(tracked)]);
+    git(repo, ['commit', '-m', 'add review fixtures']);
+  }
+  const head = git(repo, ['rev-parse', 'HEAD']);
+  writeFiles(repo, untracked);
+  const home = path.join(tmp, 'state');
+  fs.mkdirSync(home);
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ review: limits }));
+  const engine = path.join(tmp, 'reviewer.cjs');
+  fs.writeFileSync(engine, `
+const fs = require('fs');
+const path = require('path');
+if (process.argv.includes('--version')) process.exit(0);
+fs.readFileSync(0);
+const writeFiles = ${writeFiles};
+writeFiles(process.cwd(), ${JSON.stringify(edits)});
+writeFiles(${JSON.stringify(repo)}, ${JSON.stringify(concurrent)});
+console.log(JSON.stringify({result: 'F1 reviewed billing.js\\nVERDICT: APPROVE'}));
+`);
+  const reportPath = r.reviewFilePath({ branch: 'feat/billing' });
+  return {
+    head, repo, reportPath,
+    run: (...flags) => cp.spawnSync(process.execPath, [REVIEW_SCRIPT, '--base', 'main', '--engine', 'claude', '--dir', repo, ...flags], {
+      env: { ...process.env, ENGINE_SWITCH_HOME: home, ENGINE_SWITCH_BIN_CLAUDE: engine },
+      encoding: 'utf8',
+    }),
+    report: () => fs.readFileSync(path.join(repo, reportPath), 'utf8'),
+  };
+}
+
+function assertBudgetBlocked(fixture, reason) {
+  const result = fixture.run();
+  assert.equal(result.status, 0, result.stderr);
+  const report = fixture.report();
+  assert.deepEqual(r.parseReviewFile(report), { verdict: 'BLOCK', head: fixture.head });
+  assert.match(report, /^REVIEWER-FIX: none$/m);
+  assert.match(report, /^- FIX-BUDGET .*$/m);
+  assert.match(report, reason);
+  assert.match(report, /^F1 reviewed billing\.js$/m);
+  assert.equal(git(fixture.repo, ['rev-parse', 'HEAD^']), fixture.head);
+  assert.equal(git(fixture.repo, ['diff', '--name-only', fixture.head, 'HEAD']), fixture.reportPath);
+}
+
+test('fix budget blocks excess files and preserves existing and concurrent author files', (t) => {
+  const fixture = budgetFixture(t, {
+    untracked: { 'notes.txt': 'writer notes\n' },
+    concurrent: { 'billing.js': 'writer edit\n', 'parallel.txt': 'created while reviewing\n' },
+    edits: {
+      'billing.js': 'reviewer edit\n', 'notes.txt': 'reviewer notes\n', 'parallel.txt': 'reviewer file\n',
+      'new-a.js': 'a\n', 'new-b.js': 'b\n', 'new-c.js': 'c\n',
+    },
+  });
+  assertBudgetBlocked(fixture, /6 files exceeds the limit of 5/);
+  assert.equal(git(fixture.repo, ['status', '--porcelain']), 'M billing.js\n?? notes.txt\n?? parallel.txt');
+  assert.equal(fs.readFileSync(path.join(fixture.repo, 'notes.txt'), 'utf8'), 'writer notes\n');
+  assert.equal(fs.readFileSync(path.join(fixture.repo, 'parallel.txt'), 'utf8'), 'created while reviewing\n');
+  assert.equal(fs.readFileSync(path.join(fixture.repo, 'billing.js'), 'utf8'), 'writer edit\n');
+});
+
+test('fix budget counts added and removed lines and rolls back oversized fixes', (t) => {
+  const fixture = budgetFixture(t, { edits: { 'billing.js': 'different\nnew\n' }, limits: { maxFixLines: 3 } });
+  assertBudgetBlocked(fixture, /4 changed lines \(\+2\/-2\) exceeds the limit of 3/);
+  assert.equal(git(fixture.repo, ['status', '--porcelain']), '');
+});
+
+test('fix budget blocks a removed test line and an entirely deleted test file', (t) => {
+  const fixture = budgetFixture(t, {
+    tracked: { 'tests/billing.cjs': 'keep\nremove\n', 'src/charge_test.go': 'test\n' },
+    edits: { 'tests/billing.cjs': 'keep\n', 'src/charge_test.go': null },
+  });
+  assertBudgetBlocked(fixture, /test weakened.*src\/charge_test\.go.*tests\/billing\.cjs/);
+  assert.equal(git(fixture.repo, ['status', '--porcelain']), '');
+});
+
+test('fix budget allows test additions at both limits and retry commits the fix once', (t) => {
+  const fixture = budgetFixture(t, {
+    tracked: { 'billing.spec.cjs': 'original\n' },
+    edits: { 'billing.spec.cjs': 'original\nextra\n', 'tests/new.cjs': 'new test\n' },
+    limits: { maxFixFiles: 2, maxFixLines: 2 },
+  });
+  const first = fixture.run();
+  assert.equal(first.status, 0, first.stderr);
+  const fixHead = git(fixture.repo, ['rev-parse', 'HEAD^']);
+  assert.equal(git(fixture.repo, ['rev-parse', fixHead + '^']), fixture.head);
+  assert.equal(fixture.report().split(/\r?\n/)[2], 'REVIEWER-FIX: ' + fixHead + ' 2 files, +2/-0 lines');
+  assert.equal(r.parseReviewFile(fixture.report()).verdict, 'APPROVE');
+  const second = fixture.run();
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(fixture.report(), /^REVIEWER-FIX: none$/m);
+  assert.equal(git(fixture.repo, ['log', '--format=%s', fixture.head + '..HEAD']).split('\n')
+    .filter((subject) => subject === 'review: fixes by the reviewer').length, 1);
+  assert.equal(git(fixture.repo, ['status', '--porcelain']), '');
+});
+
+test('fix budget blocks a changed lockfile, added manifest and package dependency edit', (t) => {
+  const fixture = budgetFixture(t, {
+    tracked: { 'package-lock.json': '{}\n', 'package.json': '{"dependencies":{"foo":"1"}}\n' },
+    edits: { 'package-lock.json': '{"lockfileVersion":3}\n', 'package.json': '{"dependencies":{"foo":"2"}}\n', 'extra/package.json': '{}\n' },
+  });
+  assertBudgetBlocked(fixture, /dependency change in "extra\/package\.json", "package-lock\.json", "package\.json"/);
+  assert.equal(git(fixture.repo, ['status', '--porcelain']), '');
+});
+
+test('fix budget accepts a review with no fixes with both limits set to zero', (t) => {
+  const fixture = budgetFixture(t, { limits: { maxFixFiles: 0, maxFixLines: 0 } });
+  const result = fixture.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(r.parseReviewFile(fixture.report()), { verdict: 'APPROVE', head: fixture.head });
+  assert.match(fixture.report(), /^REVIEWER-FIX: none$/m);
+});
+
+test('fix budget keeps allowed fixes uncommitted with --no-commit', (t) => {
+  const fixture = budgetFixture(t, { edits: { 'new.js': 'reviewer\n' } });
+  const result = fixture.run('--no-commit');
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(r.parseReviewFile(fixture.report()), { verdict: 'BLOCK', head: fixture.head });
+  assert.match(fixture.report(), /^REVIEWER-FIX: none$/m);
+  assert.equal(git(fixture.repo, ['rev-parse', 'HEAD']), fixture.head);
+  assert.equal(git(fixture.repo, ['status', '--porcelain']), '?? new.js\n?? reviews/');
+});
+
+test('fix budget leaves the author untouched when the verdict commit fails and allows retry', (t) => {
+  const fixture = budgetFixture(t, { untracked: { 'notes.txt': 'writer\n' }, edits: { 'new.js': 'reviewer\n' } });
+  const hook = path.join(fixture.repo, '.git', 'hooks', 'pre-commit');
+  git(fixture.repo, ['config', 'core.hooksPath', path.dirname(hook)]);
+  fs.writeFileSync(hook, '#!/bin/sh\nif test "$(git log -1 --format=%s)" = "review: fixes by the reviewer"; then exit 1; fi\n', { mode: 0o755 });
+  const failed = fixture.run();
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /could not commit the review verdict/);
+  assert.equal(git(fixture.repo, ['rev-parse', 'HEAD']), fixture.head);
+  assert.equal(git(fixture.repo, ['status', '--porcelain']), '?? notes.txt');
+  fs.unlinkSync(hook);
+  const retry = fixture.run();
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(git(fixture.repo, ['status', '--porcelain']), '?? notes.txt');
 });
 
 function setupReviewAccounts(t) {

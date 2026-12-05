@@ -45,6 +45,8 @@ const DEFAULTS = {
   review: {
     order: ['codex', 'gemini', 'claude'],
     maxConcurrent: 3,
+    maxFixFiles: 5,
+    maxFixLines: 80,
     timeoutMinutes: 60,
     auditLog: '~/.engine-switch/review-history.jsonl',
     claude: {
@@ -170,6 +172,9 @@ function validateConfig(cfg) {
     errors.push('review.order must be a non-empty list of codex, gemini, claude');
   }
   if (!Number.isSafeInteger(rv.maxConcurrent) || rv.maxConcurrent < 1) errors.push('review.maxConcurrent must be an integer >= 1');
+  for (const key of ['maxFixFiles', 'maxFixLines']) {
+    if (!Number.isSafeInteger(rv[key]) || rv[key] < 0) errors.push('review.' + key + ' must be a non-negative integer');
+  }
   if (typeof rv.timeoutMinutes !== 'number' || !Number.isFinite(rv.timeoutMinutes) || rv.timeoutMinutes <= 0 || rv.timeoutMinutes * 60_000 > 2_147_483_647) {
     errors.push('review.timeoutMinutes must fit in a positive Node timer');
   }

@@ -31,6 +31,8 @@
   "review": {
     "order": ["codex", "gemini", "claude"],
     "maxConcurrent": 3,
+    "maxFixFiles": 5,
+    "maxFixLines": 80,
     "timeoutMinutes": 60,
     "auditLog": "~/.engine-switch/review-history.jsonl",
     "claude": {

@@ -13,6 +13,7 @@ const cp = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { isDeepStrictEqual } = require('util');
 const { KNOWN_ENGINES, engineHome, loadConfig, codexAccountEnv } = require('./config.cjs');
 const {
   readQuotaFile, checkQuota, markCeiling, looksLikeQuotaError, appendAuditLog,
@@ -27,6 +28,14 @@ const GIT_VARS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'G
 const WATCHDOG_INTERVAL_MS = 60 * 1000;
 const DEFAULT_TIMEOUT_MINUTES = 60;
 const DEFAULT_MAX_CONCURRENT = 3;
+const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__)\/|(?:\.(?:test|spec)|_test)\.[^/]+$/i;
+const DEPENDENCY_FILE_RE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.txt|go\.sum|Cargo\.lock)$/i;
+const PACKAGE_DEPENDENCY_FIELDS = [
+  'dependencies', 'devDependencies', 'peerDependencies', 'peerDependenciesMeta',
+  'optionalDependencies', 'bundledDependencies', 'bundleDependencies', 'overrides',
+  'resolutions', 'workspaces', 'pnpm',
+];
+const FIX_DIFF = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--ignore-submodules=none'];
 const AUTH_ERROR_RE = /\b(?:not (?:logged|signed) in|please (?:log|sign)\s+in|login required|authentication (?:required|failed|expired)|invalid api key|(?:http(?: error)?|status(?: code)?)\s*[:=]?\s*401|unauthenticated)\b/i;
 const ENV_SECRET_NAME_RE = /(TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIAL)/i;
 const SECRET_VALUE_PATTERNS = [
@@ -134,13 +143,13 @@ function parseVerdict(text) {
 }
 
 // PURE. Exact format shared with parallel-worktree-pr-merge-end-to-end.
-function formatReviewFile(verdict, head, body) {
+function formatReviewFile(verdict, head, body, fix = 'none') {
   const cleaned = String(body || '')
     .split(/\r?\n/)
-    .filter((l) => !/^\s*\**VERDICT:/i.test(l) && !/^\s*REVIEWED-HEAD:/i.test(l))
+    .filter((l) => !/^\s*\**(?:VERDICT|REVIEWED-HEAD|REVIEWER-FIX):/i.test(l))
     .join('\n')
     .trim();
-  return 'VERDICT: ' + verdict + '\nREVIEWED-HEAD: ' + head + '\n\n' + (cleaned ? cleaned + '\n' : '');
+  return 'VERDICT: ' + verdict + '\nREVIEWED-HEAD: ' + head + '\nREVIEWER-FIX: ' + fix + '\n\n' + (cleaned ? cleaned + '\n' : '');
 }
 
 // PURE.
@@ -194,7 +203,8 @@ function buildPrompt(p) {
     'Read the actual code, tests, and callers in the working tree. Do NOT trust the PR title or author description; verify everything directly against the source.',
     'Hunt for: wrong behavior, missed edge cases, broken callers, security/auth regressions, secret exposure, data loss, and missing or weak tests.',
     'You are inside the branch worktree. You may inspect any source file and run targeted checks.',
-    'If you find a clear defect you can fix safely, fix it and leave the edit in the working tree. Never push, never run git add -A, never delete or rename files, and never edit .git, .github, .githooks, .claude, or .codex.',
+    'Leave any clear fixes uncommitted. Never push, commit, delete or rename files, or edit .git, .github, .githooks, .claude, or .codex.',
+    'Fix budget: at most ' + p.maxFixFiles + ' files and ' + p.maxFixLines + ' added plus removed lines. Only add lines to tests, and leave dependencies and lockfiles alone.',
     'Do not rewrite style or refactor unrelated code.',
     'Security rule: never print, log, or commit secrets, API keys, tokens, passwords, or environment variables; never read .env.',
     'Before your final line, list findings with ID, severity, file:line, evidence, what you checked, what you fixed, and what you could not prove.',
@@ -312,7 +322,7 @@ function validateReviewerChanges(porcelain, reviewRelPath) {
   for (const it of parsePorcelain(porcelain)) {
     const p = it.path;
     if (p === target) continue;
-    if (/(?:^|\/)\.env(?:[./]|$)/i.test(p) || /^\.(codex|git|github|githooks|claude)(\/|$)/i.test(p)) {
+    if (isForbiddenPath(p)) {
       return { ok: false, reason: 'reviewer modified forbidden path: ' + p };
     }
     if (/D/.test(it.xy) || /R/.test(it.xy)) {
@@ -506,6 +516,10 @@ function resolveDiffBase(dir, preferredRef) {
 
 function isEnvFile(file) {
   return /(?:^|[\\/])\.env(?:[./\\]|$)/i.test(file);
+}
+
+function isForbiddenPath(file) {
+  return isEnvFile(file) || /^\.(codex|git|github|githooks|claude)(\/|$)/i.test(file);
 }
 
 function computeDiff(dir, range, report) {
@@ -747,21 +761,106 @@ function runSingleEngine(engine, cfg, ctx, account) {
 }
 
 function scanChangesForSecrets(dir, files, envSecrets) {
-  const diffR = git(dir, ['--literal-pathspecs', 'diff', 'HEAD', '--'].concat(files));
+  const diffR = git(dir, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', 'HEAD', '--', ...files]);
   if (diffR.status !== 0) throw new Error('could not scan reviewer changes');
   if (hasSecretPattern(diffR.stdout, envSecrets)) return true;
   for (const f of files) {
     const abs = path.join(dir, f);
     try {
-      if (fs.lstatSync(abs).isFile()) {
-        const content = fs.readFileSync(abs, 'utf8');
-        if (hasSecretPattern(content, envSecrets)) return true;
-      }
+      const stat = fs.lstatSync(abs);
+      const content = stat.isFile() ? fs.readFileSync(abs, 'utf8')
+        : (stat.isSymbolicLink() ? fs.readlinkSync(abs) : '');
+      if (hasSecretPattern(content, envSecrets)) return true;
     } catch (err) {
       if (err.code !== 'ENOENT') throw err;
     }
   }
   return false;
+}
+
+function worktreeStatus(dir) {
+  const status = git(dir, ['status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=none']);
+  if (status.status !== 0) throw new Error('could not read worktree status');
+  return status.stdout;
+}
+
+function checkedGit(dir, args, failure, opts) {
+  const result = git(dir, args, opts);
+  if (result.status !== 0) throw new Error(failure);
+  return result.stdout;
+}
+
+function packageDependenciesChanged(dir, head, tree, file) {
+  const before = git(dir, ['show', head + ':' + file]);
+  const after = git(dir, ['show', tree + ':' + file]);
+  if (before.status !== 0 || after.status !== 0) return true;
+  try {
+    const previous = JSON.parse(before.stdout);
+    const next = JSON.parse(after.stdout);
+    if (![previous, next].every((value) => value && typeof value === 'object' && !Array.isArray(value))) return true;
+    return PACKAGE_DEPENDENCY_FIELDS.some((key) => !isDeepStrictEqual(previous[key], next[key]));
+  } catch (_) {
+    return true;
+  }
+}
+
+function measureFix(dir, head, tree, limits) {
+  const raw = checkedGit(dir, [...FIX_DIFF, '--numstat', '-z', head, tree, '--'], 'could not measure reviewer fixes');
+  const files = [];
+  const binary = [];
+  const tests = [];
+  const dependencies = [];
+  let added = 0;
+  let removed = 0;
+  for (const entry of raw.split('\0').filter(Boolean)) {
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(entry);
+    if (!match) throw new Error('could not parse reviewer fix counts');
+    const [, a, r, file] = match;
+    files.push(file);
+    if (a === '-' || r === '-') binary.push(file);
+    else {
+      added += Number(a);
+      removed += Number(r);
+    }
+    if (TEST_PATH_RE.test(file) && r !== '0') tests.push(file);
+    if (DEPENDENCY_FILE_RE.test(file) || (/(?:^|\/)package\.json$/i.test(file) && packageDependenciesChanged(dir, head, tree, file))) {
+      dependencies.push(file);
+    }
+  }
+
+  const showPaths = (paths) => paths.map((file) => JSON.stringify(file)).join(', ');
+  const violations = [];
+  if (files.length > limits.maxFixFiles) violations.push(files.length + ' files exceeds the limit of ' + limits.maxFixFiles);
+  if (added + removed > limits.maxFixLines) {
+    violations.push((added + removed) + ' changed lines (+' + added + '/-' + removed + ') exceeds the limit of ' + limits.maxFixLines);
+  }
+  if (binary.length) violations.push('changed lines cannot be counted in ' + showPaths(binary));
+  if (tests.length) violations.push('test weakened (lines removed or replaced) in ' + showPaths(tests));
+  if (dependencies.length) violations.push('dependency change in ' + showPaths(dependencies));
+  return { files, added, removed, violations };
+}
+
+function writeVerdict(dir, reviewRelPath, verdictText) {
+  const absOut = path.join(dir, reviewRelPath);
+  const parent = path.dirname(absOut);
+  fs.mkdirSync(parent, { recursive: true });
+  if (!fs.lstatSync(parent).isDirectory() || fs.lstatSync(parent).isSymbolicLink()) {
+    throw new Error('verdict directory must not be a symbolic link');
+  }
+  // Rename within the destination volume without following a pre-existing symlink.
+  const outDir = fs.mkdtempSync(path.join(parent, '.review-'));
+  try {
+    const tempOut = path.join(outDir, 'verdict');
+    fs.writeFileSync(tempOut, verdictText, 'utf8');
+    fs.renameSync(tempOut, absOut);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+}
+
+function verdictStamp(dir, reviewRelPath) {
+  const stat = fs.lstatSync(path.join(dir, reviewRelPath), { bigint: true, throwIfNoEntry: false });
+  return stat && [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('/');
 }
 
 async function main(argv) {
@@ -868,17 +967,13 @@ async function reviewHead({ flags, dir, gitInfo, cfg, chain, title, body, baseRe
     console.error('[review] ' + SEPARATION_REQUIRED);
     return 6;
   }
-  const readStatus = () => {
-    const status = git(dir, ['status', '--porcelain', '-z', '--untracked-files=all']);
-    if (status.status !== 0) throw new Error('could not read worktree status');
-    return status.stdout;
-  };
-  const prePorcelain = readStatus();
-  const preDirty = validateReviewerChanges(prePorcelain, reviewRelPath);
-  if (!preDirty.ok || preDirty.files.length > 0) {
-    console.error('[review] working tree has uncommitted changes before review; commit or stash first');
+  const preStatus = parsePorcelain(worktreeStatus(dir));
+  if (preStatus.some(({ xy, path: file }) => xy !== '??' && file !== reviewRelPath)) {
+    console.error('[review] working tree has tracked uncommitted changes before review; commit or stash first');
     return 1;
   }
+  const preUntracked = new Set(preStatus.filter(({ xy }) => xy === '??').map((item) => item.path));
+  const initialVerdict = flags.noCommit ? verdictStamp(dir, reviewRelPath) : undefined;
 
   let diffInfo;
   try {
@@ -911,102 +1006,148 @@ async function reviewHead({ flags, dir, gitInfo, cfg, chain, title, body, baseRe
     files: diffInfo.files,
     callers,
     diff: diffInfo.diff,
+    maxFixFiles: cfg.review.maxFixFiles,
+    maxFixLines: cfg.review.maxFixLines,
   });
 
   if (hasSecretPattern(prompt, envSecrets)) {
     console.error('[review] secret pattern detected in review input');
     return 1;
   }
-  const maxWaitMs = (flags.maxWait !== null ? flags.maxWait : 600) * 1000;
-  const skipped = [];
   const sameHead = () => gitOut(dir, ['rev-parse', 'HEAD']) === originalHead
     && gitOut(dir, ['rev-parse', '--abbrev-ref', 'HEAD']) === branch;
 
+  // Review on a detached copy so rejecting edits never rolls back the author's files.
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'es-review-tree-'));
+  const scratch = path.join(tempRoot, 'worktree');
+  let created = false;
+  try {
+    checkedGit(dir, ['worktree', 'add', '--detach', scratch, originalHead], 'could not create the reviewer worktree');
+    created = true;
+    return await reviewInWorktree({
+      flags, dir, gitInfo, cfg, chain, baseRef, branch, originalHead, reviewRelPath,
+      envSecrets, prompt, sameHead, preUntracked, initialVerdict, scratch,
+    });
+  } finally {
+    if (created && git(dir, ['worktree', 'remove', '--force', scratch]).status !== 0) {
+      console.error('[review] could not remove the temporary reviewer worktree');
+    } else {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }
+}
+
+async function reviewInWorktree({
+  flags, dir, gitInfo, cfg, chain, baseRef, branch, originalHead, reviewRelPath,
+  envSecrets, prompt, sameHead, preUntracked, initialVerdict, scratch,
+}) {
+  const maxWaitMs = (flags.maxWait !== null ? flags.maxWait : 600) * 1000;
+  const skipped = [];
+  const scratchAtHead = () => gitOut(scratch, ['rev-parse', 'HEAD']) === originalHead
+    && gitOut(scratch, ['rev-parse', '--abbrev-ref', 'HEAD']) === 'HEAD';
   for (const engine of chain) {
     console.error('[review] trying ' + engine + '...');
     const res = await runEngine(engine, cfg, {
-      dir,
+      dir: scratch,
       pr: flags.pr,
       baseRef,
       prompt,
       gitInfo,
       cliOverride: flags.cli,
       maxWaitMs,
-      worktreeReady: () => sameHead() && readStatus() === prePorcelain,
+      worktreeReady: () => sameHead() && scratchAtHead() && !worktreeStatus(scratch),
     });
 
     if (!sameHead()) {
       console.error('[review] HEAD or branch changed during review; refusing to write a verdict');
       return 1;
     }
+    if (!scratchAtHead()) throw new Error('reviewer changed HEAD or branch in the temporary worktree');
     if (res.outcome === 'ok') {
-      const postPorcelain = readStatus();
-      const check = validateReviewerChanges(postPorcelain, reviewRelPath);
-      if (!check.ok) {
-        console.error('[review] ' + check.reason);
-        return 1;
-      }
-
       if (hasSecretPattern(res.output, envSecrets)) {
         console.error('[review] secret pattern detected in review verdict output; refusing to write');
         return 1;
       }
-      if (check.files.length > 0) {
-        if (scanChangesForSecrets(dir, check.files, envSecrets)) {
+      // Count the reviewer's final working files even if the reviewer staged a
+      // different version. read-tree only changes the disposable index.
+      checkedGit(scratch, ['read-tree', originalHead], 'could not reset the temporary review index');
+      const postPorcelain = worktreeStatus(scratch);
+      const candidates = parsePorcelain(postPorcelain).filter(({ path: file }) => file !== reviewRelPath);
+      if (candidates.some(({ path: file }) => hasSecretPattern(file, envSecrets))) {
+        throw new Error('secret pattern detected in reviewer paths');
+      }
+      const safety = validateReviewerChanges(postPorcelain, reviewRelPath);
+      if (!safety.ok && candidates.some(({ path: file }) => isForbiddenPath(file))) {
+        throw new Error('reviewer modified a forbidden path');
+      }
+      const candidatePaths = candidates.map((entry) => entry.path);
+      if (candidatePaths.length > 0) {
+        if (scanChangesForSecrets(scratch, candidatePaths, envSecrets)) {
           console.error('[review] secret pattern detected in reviewer edits; refusing to commit');
           return 1;
         }
+        checkedGit(scratch, ['--literal-pathspecs', 'add', '--', ...candidatePaths], 'could not stage reviewer fixes for measurement');
       }
-      if (check.files.length > 0 && !flags.noCommit) {
-        const addFix = git(dir, ['--literal-pathspecs', 'add', '--'].concat(check.files));
-        if (addFix.status !== 0) {
-          console.error('[review] git add failed for reviewer fixes: ' + addFix.stderr.trim());
-          return 1;
+      const fixTree = checkedGit(scratch, ['write-tree'], 'could not read the staged reviewer tree').trim();
+      const fix = measureFix(scratch, originalHead, fixTree, cfg.review);
+      const overBudget = fix.violations.length > 0;
+      if (!overBudget && !safety.ok) throw new Error(safety.reason);
+      const stagedDiff = [...FIX_DIFF, '--binary', '--src-prefix=a/', '--dst-prefix=b/', originalHead, fixTree, '--'];
+      const patch = checkedGit(scratch, stagedDiff, 'could not read staged reviewer fixes');
+      if (hasSecretPattern(patch, envSecrets)) throw new Error('secret pattern detected in staged reviewer fixes');
+
+      const files = overBudget ? [] : fix.files;
+      const uncommittedFixes = flags.noCommit && files.length > 0;
+      let reviewedHead = originalHead;
+      let summary = 'none';
+      if (files.length > 0 && !flags.noCommit) {
+        checkedGit(scratch, ['commit', '-m', 'review: fixes by the reviewer'], 'could not commit reviewer fixes');
+        if (gitOut(scratch, ['rev-parse', 'HEAD^{tree}']) !== fixTree || gitOut(scratch, ['rev-parse', 'HEAD^']) !== originalHead) {
+          throw new Error('reviewer fix changed during commit');
         }
-        const commitFix = git(dir, ['--literal-pathspecs', 'commit', '-m', 'review: fixes by the reviewer', '--'].concat(check.files));
-        if (commitFix.status !== 0) {
-          console.error('[review] git commit failed for reviewer fixes: ' + (commitFix.stderr || commitFix.stdout).trim());
-          return 1;
-        }
+        reviewedHead = gitOut(scratch, ['rev-parse', 'HEAD']);
+        summary = reviewedHead + ' ' + files.length + ' files, +' + fix.added + '/-' + fix.removed + ' lines';
+      }
+      const verdict = overBudget || uncommittedFixes ? 'BLOCK' : res.verdict;
+      const note = overBudget ? '- FIX-BUDGET (P1): ' + fix.violations.join('. ') + '. Reviewer edits discarded.'
+        : (uncommittedFixes ? 'Reviewer fixes remain uncommitted. Review the resulting commit before relying on approval.' : '');
+      if (hasSecretPattern(note, envSecrets)) throw new Error('secret pattern detected in fix budget findings');
+      const verdictText = formatReviewFile(verdict, reviewedHead, [note, res.output].filter(Boolean).join('\n\n'), summary);
+
+      const incoming = [...files, reviewRelPath];
+      const hasCollision = (file) => !(flags.noCommit && file === reviewRelPath)
+        && incoming.some((p) => p === file || p.startsWith(file + '/') || file.startsWith(p + '/'));
+      const currentStatus = parsePorcelain(worktreeStatus(dir));
+      if (!sameHead() || [...preUntracked].some(hasCollision) || currentStatus.some(({ path: file }) => hasCollision(file))
+        || (flags.noCommit && verdictStamp(dir, reviewRelPath) !== initialVerdict)) {
+        throw new Error('author worktree changed or has a path that would be overwritten');
       }
 
-      // An approval cannot be pinned to a commit that excludes the reviewer's fixes.
-      const uncommittedFixes = flags.noCommit && check.files.length > 0;
-      const verdict = uncommittedFixes ? 'BLOCK' : res.verdict;
-      const reviewedHead = gitOut(dir, ['rev-parse', 'HEAD']);
-      const body = uncommittedFixes ? 'Reviewer fixes remain uncommitted. Review the resulting commit before relying on approval.\n\n' + res.output : res.output;
-      const verdictText = formatReviewFile(verdict, reviewedHead, body);
-
-      const absOut = path.join(dir, reviewRelPath);
-      const parent = path.dirname(absOut);
-      fs.mkdirSync(parent, { recursive: true });
-      if (!fs.lstatSync(parent).isDirectory() || fs.lstatSync(parent).isSymbolicLink()) {
-        throw new Error('verdict directory must not be a symbolic link');
-      }
-      // Write a new file and rename it instead of following a pre-existing symlink.
-      const outDir = fs.mkdtempSync(path.join(path.dirname(absOut), '.review-'));
-      try {
-        const tempOut = path.join(outDir, 'verdict');
-        fs.writeFileSync(tempOut, verdictText, 'utf8');
-        fs.renameSync(tempOut, absOut);
-      } finally {
-        fs.rmSync(outDir, { recursive: true, force: true });
-      }
-
-      if (!flags.noCommit) {
-        const addRev = git(dir, ['add', '--', reviewRelPath]);
-        if (addRev.status !== 0) {
-          console.error('[review] git add failed for verdict file: ' + addRev.stderr.trim());
-          return 1;
+      if (flags.noCommit) {
+        if (uncommittedFixes) checkedGit(dir, ['apply', '--whitespace=nowarn', '-'], 'could not apply reviewer fixes', { input: patch });
+        writeVerdict(dir, reviewRelPath, verdictText);
+      } else {
+        // Keep rejected files out of the verdict commit and out of its hooks.
+        if (overBudget) {
+          checkedGit(scratch, ['--literal-pathspecs', 'restore', '--source', originalHead, '--staged', '--worktree', '--', ...fix.files],
+            'could not discard rejected changes in the temporary reviewer worktree');
         }
+        writeVerdict(scratch, reviewRelPath, verdictText);
+        checkedGit(scratch, ['add', '--', reviewRelPath], 'could not stage the review verdict');
         const msg = flags.pr
-          ? 'review: PR ' + flags.pr + ' ' + res.verdict
-          : 'review: ' + safeBranchSlug(branch) + ' ' + res.verdict;
-        const commitRev = git(dir, ['commit', '-m', msg, '--', reviewRelPath]);
-        if (commitRev.status !== 0) {
-          console.error('[review] could not commit verdict file: ' + (commitRev.stderr || commitRev.stdout).trim());
-          return 1;
+          ? 'review: PR ' + flags.pr + ' ' + verdict
+          : 'review: ' + safeBranchSlug(branch) + ' ' + verdict;
+        checkedGit(scratch, ['commit', '-m', msg, '--', reviewRelPath], 'could not commit the review verdict');
+        const verdictHead = gitOut(scratch, ['rev-parse', 'HEAD']);
+        const changed = checkedGit(scratch, ['diff', '--name-only', '--no-renames', '-z', reviewedHead, verdictHead, '--'],
+          'could not verify the verdict commit');
+        if (gitOut(scratch, ['rev-parse', 'HEAD^']) !== reviewedHead || changed !== reviewRelPath + '\0'
+          || checkedGit(scratch, ['show', 'HEAD:' + reviewRelPath], 'could not verify the committed verdict') !== verdictText) {
+          throw new Error('review verdict changed during commit');
         }
+        if (!sameHead()) throw new Error('author HEAD changed before applying the review');
+        checkedGit(dir, ['merge', '--ff-only', '--no-overwrite-ignore', verdictHead], 'could not fast-forward the author worktree to the review');
+        if (gitOut(dir, ['rev-parse', 'HEAD']) !== verdictHead) throw new Error('author HEAD changed while applying the review');
       }
 
       appendAuditLog(
@@ -1020,7 +1161,7 @@ async function reviewHead({ flags, dir, gitInfo, cfg, chain, title, body, baseRe
           verdict,
           reviewedHead,
           seconds: res.seconds,
-          fixes: check.files,
+          fixes: files,
         },
         undefined,
         cfg.review.auditLog
@@ -1032,7 +1173,7 @@ async function reviewHead({ flags, dir, gitInfo, cfg, chain, title, body, baseRe
     }
 
     if (shouldFallbackReason(res.outcome)) {
-      if (readStatus() !== prePorcelain) {
+      if (worktreeStatus(scratch)) {
         console.error('[review] the failed reviewer left changes; refusing to transfer them to another engine');
         return 1;
       }

@@ -58,6 +58,14 @@ test('review file round trip', () => {
   assert.strictEqual(r.parseReviewFile('VERDICT: MAYBE\nREVIEWED-HEAD: abcdef1'), null);
 });
 
+test('review file parser accepts old verdicts and the optional REVIEWER-FIX line', () => {
+  const header = 'VERDICT: APPROVE\nREVIEWED-HEAD: abcdef1234567\n';
+  const parsed = { verdict: 'APPROVE', head: 'abcdef1234567' };
+  assert.deepEqual(r.parseReviewFile(header + '\nFindings\n'), parsed);
+  assert.deepEqual(r.parseReviewFile(header + 'REVIEWER-FIX: abcdef1234567 1 files, +2/-1 lines\n\nFindings\n'), parsed);
+  assert.deepEqual(r.parseReviewFile(header + 'REVIEWER-FIX: none\n'), parsed);
+});
+
 test('gateReviewOk: approved review only opens the gate for the code it saw', () => {
   const file = 'VERDICT: APPROVE\nREVIEWED-HEAD: abcdef1\n\nfine\n';
   const ok = { headIsDescendant: true, filesSinceReview: [], baseMovedFiles: [] };

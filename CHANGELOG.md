@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Cross-model review enforces a configurable fix budget, blocks test removals and dependency changes, and records accepted fixes in the verdict.
+
 - Added GitLab.com and self-managed GitLab merge request delivery and cross-model review through `glab`, with forge detection, SHA-guarded merges and optional pipeline checks. GitHub remains the default when forge detection is inconclusive.
 - Added a project git guard for Claude Code, Codex CLI and Gemini CLI to protect the base branch and main checkout, require Git verification and route PR merges through delivery. Setup merges the hook into detected CLIs' project settings. Each rule can be disabled in `.parallel-pr.json`.
 - All five skills start setup with "Use the recommended setup?" and a preview based on detected tools. Accepting uses the existing defaults and proceeds to the finish steps. The full setup interview is available under "Adjust each setting".
