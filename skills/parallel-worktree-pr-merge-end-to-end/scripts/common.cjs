@@ -6,7 +6,8 @@ const os = require('os');
 const path = require('path');
 const cp = require('child_process');
 
-const GIT_VARS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR'];
+const GIT_VARS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'];
 
 // Environment for every child process. Inherited git location variables are removed,
 // otherwise a command could act on a different repository than the one we mean.
