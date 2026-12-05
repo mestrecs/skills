@@ -61,3 +61,29 @@ test('names that are not pids are ignored', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('two helpers starting at the same moment for the last slot: exactly one gets it', async () => {
+  const { spawn } = require('node:child_process');
+  const dir = slotsDir();
+  const lib = path.join(__dirname, '..', 'cli-process.cjs');
+  const child = `
+    const { reserveHelper } = require(${JSON.stringify(lib)});
+    try {
+      const release = reserveHelper(${JSON.stringify(dir)}, 1);
+      process.stdout.write('OK');
+      setTimeout(release, 4000);
+    } catch (err) { process.stdout.write('FULL'); }`;
+  const run = () => new Promise((resolve, reject) => {
+    const p = spawn(process.execPath, ['-e', child]);
+    let out = '';
+    p.stdout.on('data', (d) => { out += d; });
+    p.on('error', reject);
+    p.on('close', () => resolve(out));
+  });
+  try {
+    const results = await Promise.all([run(), run()]);
+    assert.deepStrictEqual(results.sort(), ['FULL', 'OK']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -26,6 +26,9 @@ jobs:
           git config --global user.email "ci@users.noreply.github.com"
       - name: Check generated shared files
         run: node scripts/sync-shared.cjs --check
+      - name: Run the repository script tests
+        shell: bash
+        run: node --test scripts/test/*.test.cjs
       - name: Run the script tests for every skill
         shell: bash
         run: |
