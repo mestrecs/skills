@@ -5,6 +5,10 @@
 - Added optional rotation across separately signed-in Codex homes for helpers and reviews, with account-level quota checks and existing engine fallback when all accounts are at ceiling.
 - Documented the per-chat helper and reviewer switches in the README, including how to return to Claude.
 
+### Security
+
+- Claude-only connector exceptions now require the restricted `claude-only-tool` agent. The guard rejects connector declarations from general agents, shell launches, and workflows. It also denies the exception when a project copy exists at `.claude/agents/claude-only-tool.md` in the working directory.
+
 ## v0.2.0
 
 - Cross-model code review checks five failure cases in the first pass and reports all findings with IDs and evidence. Follow-ups reconcile prior findings, use the diff since the reviewed head, and record new out-of-diff findings as `P2-NEW` unless a P0/P1 is reproduced. After two BLOCKs, another review requires `--separated` and verification of the separation in the diff.

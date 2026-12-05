@@ -28,7 +28,7 @@ On first use or when the user asks to reconfigure, run the setup interview and r
 
 1. Run `node scripts/detect.cjs` (read-only). Show the detected CLIs (`claude`, `codex`, `gemini`, `agy`), versions, login state, and detected connectors (`claude`, `codex`, `gemini`, `agy`, `claudeOnly`) in plain words for the user to confirm or correct. Give official install/sign-in instructions for any missing tool; never ask for keys or tokens.
 2. Ask Round 1 and Round 2 questions (engines, default per role, opt-in vs all-chats default, fallback chain, quota ceilings and watchdog behavior, ceiling marker validity, models/effort, concurrency, shared-account share %, allowed Claude-only named agents, Claude-only connector exceptions from `connectors.claudeOnly`, audit log path).
-3. Write `~/.engine-switch/config.json` (verified against `scripts/config.cjs`), show a one-screen summary, print the `settings.json` hook snippet (`matcher: "Agent|Task|Workflow|Bash|PowerShell|Monitor"`), and verify `scripts/hooks/engine-guard.cjs` runs cleanly against a sample input.
+3. Follow the finish steps in `references/setup.md` to install the restricted agent when connector exceptions are configured, save and validate `~/.engine-switch/config.json`, and set up and verify the guard hook.
 
 Optional Codex account rotation uses `codex.accounts` in the user config. Sign in to each separate Codex home yourself using the commands in `references/setup.md`. The skill never signs in or handles credentials.
 
@@ -100,6 +100,6 @@ For Codex with account rotation enabled, each attempt uses its own quota file an
 
 **The only two valid exceptions** when the chat key is `codex` or `gemini` (searched across the entire serialized `tool_input`):
 1. `CLAUDE-ONLY: ceiling` — exact line, valid only when the required recent ceiling marker(s) exist on disk.
-2. `CLAUDE-ONLY: tool <name>` — where `<name>` exactly matches a configured Claude-only connector (a connector that exists only in Claude Code on this machine, found by setup, such as `my-db` or `browser`; default `[]`) or the allowed named agent being invoked.
+2. For a configured Claude-only connector, call Agent or Task with `subagent_type: "claude-only-tool"` and put `CLAUDE-ONLY: tool <name>` on its own line in the prompt. A user-allow-listed named agent still uses its own name on that line.
 
 Allowed exceptions are appended to `~/.engine-switch/claude-exceptions.jsonl`. Any other `Agent`, `Task`, `fork`, named agent not in `guard.allowAgents`, `Workflow`, or `Bash` `claude -p` / `claude --print` call is denied by the hook. See `references/guard-hook.md` and `references/engines.md` for details.

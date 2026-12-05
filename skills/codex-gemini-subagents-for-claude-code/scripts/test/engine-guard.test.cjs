@@ -75,8 +75,8 @@ test('loopholes denied: arbitrary text after CLAUDE-ONLY:, trailing text on ceil
     'CLAUDE-ONLY: ',
   ];
   for (const prompt of denials) {
-    assert.ok(decide(agentCall('general-purpose', prompt), keyOf('codex'), ceilingsOf('codex'), DEFAULTS, noopAudit), `should deny: ${prompt}`);
-    assert.ok(decide(agentCall('general-purpose', prompt), keyOf('gemini'), ceilingsOf('gemini', 'codex'), DEFAULTS, noopAudit), `should deny on gemini: ${prompt}`);
+    assert.ok(decide(agentCall('claude-only-tool', prompt), keyOf('codex'), ceilingsOf('codex'), DEFAULTS, noopAudit), `should deny: ${prompt}`);
+    assert.ok(decide(agentCall('claude-only-tool', prompt), keyOf('gemini'), ceilingsOf('gemini', 'codex'), DEFAULTS, noopAudit), `should deny on gemini: ${prompt}`);
   }
 });
 
@@ -124,24 +124,92 @@ test('key gemini: CLAUDE-ONLY: ceiling requires gemini AND codex markers when fa
   assert.strictEqual(decide(agentCall('general-purpose', 'CLAUDE-ONLY: ceiling'), keyOf('gemini'), ceilingsOf('gemini'), directClaudeCfg, noopAudit), null);
 });
 
-test('CLAUDE-ONLY: tool <name> allows configured tools, logs exception, and lists allowed names on denial', () => {
+test('tool declarations on other subagent types are denied without an audit', () => {
+  const entries = [];
+  const capture = (e) => entries.push(e);
+  const blocked = [undefined, '', 'general-purpose', 'claude', 'fork', 'Explore', 'Plan', 'unlisted-agent'];
+  for (const engine of ['codex', 'gemini']) {
+    for (const toolName of ['Agent', 'Task']) {
+      for (const type of blocked) {
+        const call = agentCall(type, 'CLAUDE-ONLY: tool browser', toolName);
+        const reason = decide(call, keyOf(engine), noCeiling, DEFAULTS, capture);
+        assert.match(reason, /"CLAUDE-ONLY: tool" only works with subagent_type "claude-only-tool" \(no shell, no file writes\)/);
+        assert.ok(reason.includes(`send the rest of the work to the ${engine} helper`));
+      }
+    }
+  }
+  assert.deepEqual(entries, []);
+});
+
+test('restricted agent allows configured tools, logs its type, and lists allowed names on denial', () => {
   const entries = [];
   const capture = (e) => entries.push(e);
   for (const name of ['my-db', 'browser', 'claude.ai Docs']) {
-    assert.strictEqual(decide(agentCall('general-purpose', `Run query\nCLAUDE-ONLY: tool ${name}`), keyOf('gemini'), noCeiling, DEFAULTS, capture), null);
+    const call = agentCall('Claude-Only-Tool', `Use connector\nCLAUDE-ONLY: tool ${name}`, 'Task');
+    assert.strictEqual(decide(call, keyOf('gemini'), noCeiling, DEFAULTS, capture), null);
   }
   assert.strictEqual(entries.length, 3);
   assert.strictEqual(entries[0].exception, 'tool');
   assert.strictEqual(entries[0].engine, 'gemini');
+  assert.ok(entries.every((entry) => entry.subagentType === 'claude-only-tool'));
 
-  const denyWithList = decide(agentCall('general-purpose', 'CLAUDE-ONLY: tool unknown-tool'), keyOf('codex'), noCeiling, DEFAULTS, noopAudit);
+  const denyWithList = decide(agentCall('claude-only-tool', 'CLAUDE-ONLY: tool unknown-tool'), keyOf('codex'), noCeiling, DEFAULTS, capture);
   assert.match(denyWithList, /my-db, browser, claude\.ai Docs/);
   assert.match(denyWithList, /reconfigure/);
 
   const emptyToolsCfg = { ...config.DEFAULTS, guard: { ...config.DEFAULTS.guard, toolExceptions: [] } };
-  const denyEmpty = decide(agentCall('general-purpose', 'CLAUDE-ONLY: tool my-db'), keyOf('codex'), noCeiling, emptyToolsCfg, noopAudit);
+  const denyEmpty = decide(agentCall('claude-only-tool', 'CLAUDE-ONLY: tool my-db'), keyOf('codex'), noCeiling, emptyToolsCfg, capture);
   assert.match(denyEmpty, /no Claude-only tool exceptions are configured/);
   assert.match(denyEmpty, /reconfigure/);
+
+  assert.ok(decide(agentCall('claude-only-tool'), keyOf('codex'), noCeiling, DEFAULTS, capture));
+  assert.strictEqual(entries.length, 3);
+});
+
+test('shell and Workflow cannot use an allow-listed tool declaration', () => {
+  const cfg = { ...DEFAULTS, guard: { ...DEFAULTS.guard, toolExceptions: ['x'] } };
+  const entries = [];
+  const calls = ['Bash', 'PowerShell', 'Monitor'].map((tool_name) => ({
+    session_id: SID, tool_name, tool_input: { command: '# CLAUDE-ONLY: tool x\nclaude -p hi' },
+  }));
+  calls.push({ session_id: SID, tool_name: 'Workflow', tool_input: { script: '// CLAUDE-ONLY: tool x\nstep()' } });
+  for (const call of calls) {
+    assert.match(decide(call, keyOf('codex'), noCeiling, cfg, (e) => entries.push(e)), /only works with subagent_type "claude-only-tool"/);
+  }
+  assert.deepEqual(entries, []);
+});
+
+test('tool exception is denied without an audit when a project copy can shadow the restricted agent', () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'es-guard-project-'));
+  const entries = [];
+  const call = { ...agentCall('claude-only-tool', 'CLAUDE-ONLY: tool browser'), cwd };
+  const run = () => decide(call, keyOf('codex'), noCeiling, DEFAULTS, (e) => entries.push(e));
+  try {
+    assert.equal(run(), null);
+    assert.strictEqual(entries.length, 1);
+
+    const projectAgents = path.join(cwd, '.claude', 'agents');
+    fs.mkdirSync(projectAgents, { recursive: true });
+    fs.writeFileSync(path.join(projectAgents, 'claude-only-tool.md'), 'project copy');
+    assert.match(run(), /\.claude\/agents\/claude-only-tool\.md can override the restricted user agent/);
+    assert.strictEqual(entries.length, 1);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('bundled restricted agent denies shell, file writes, and delegation in its frontmatter', () => {
+  const agent = fs.readFileSync(path.resolve(__dirname, '..', '..', 'agents', 'claude-only-tool.md'), 'utf8');
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(agent);
+  assert.ok(frontmatter);
+  assert.match(frontmatter[1], /^name: claude-only-tool$/m);
+  assert.match(frontmatter[1], /^model: sonnet$/m);
+  const disallowed = /^disallowedTools: (.+)$/m.exec(frontmatter[1]);
+  assert.ok(disallowed);
+  const tools = disallowed[1].split(',').map((tool) => tool.trim());
+  for (const tool of ['Bash', 'PowerShell', 'Write', 'Edit', 'NotebookEdit', 'Agent', 'Task', 'Workflow', 'Monitor']) {
+    assert.ok(tools.includes(tool), `${tool} must be disallowed`);
+  }
 });
 
 test('expired ceiling marker (> 30 min) is rejected; fresh marker passes and writes audit JSONL', () => {
@@ -169,7 +237,7 @@ test('expired ceiling marker (> 30 min) is rejected; fresh marker passes and wri
 
 test('unauditable exceptions are denied; hook output and malformed input follow PreToolUse', () => {
   assert.match(
-    decide(agentCall('general-purpose', 'CLAUDE-ONLY: tool my-db'), keyOf('codex'), noCeiling, DEFAULTS, () => { throw new Error('disk full'); }),
+    decide(agentCall('claude-only-tool', 'CLAUDE-ONLY: tool my-db'), keyOf('codex'), noCeiling, DEFAULTS, () => { throw new Error('disk full'); }),
     /could not be audited/
   );
 
@@ -178,31 +246,33 @@ test('unauditable exceptions are denied; hook output and malformed input follow 
   try {
     fs.mkdirSync(path.join(home, 'chats'), { recursive: true });
     fs.writeFileSync(path.join(home, 'chats', `${SID}.json`), JSON.stringify({ helper: 'codex', reviewer: 'codex' }));
+    fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ guard: { toolExceptions: ['browser'] } }));
+    const auditFile = path.join(home, 'claude-exceptions.jsonl');
 
-    // Denied Agent call
+    // Denied tool declaration cannot open a general-purpose Agent or append an audit record.
     const denied = cp.spawnSync(process.execPath, [HOOK_SCRIPT], {
       env,
-      input: JSON.stringify(agentCall('Explore', 'search files')),
+      input: JSON.stringify(agentCall('general-purpose', 'CLAUDE-ONLY: tool browser')),
       encoding: 'utf8',
     });
     assert.strictEqual(denied.status, 0);
     const parsed = JSON.parse(denied.stdout);
     assert.strictEqual(parsed.hookSpecificOutput.hookEventName, 'PreToolUse');
     assert.strictEqual(parsed.hookSpecificOutput.permissionDecision, 'deny');
+    assert.equal(fs.existsSync(auditFile), false);
 
     // Allowed exception appends to claude-exceptions.jsonl
-    fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ guard: { toolExceptions: ['browser'] } }));
     const allowed = cp.spawnSync(process.execPath, [HOOK_SCRIPT], {
       env,
-      input: JSON.stringify(agentCall('general-purpose', 'CLAUDE-ONLY: tool browser')),
+      input: JSON.stringify(agentCall('claude-only-tool', 'CLAUDE-ONLY: tool browser')),
       encoding: 'utf8',
     });
     assert.strictEqual(allowed.status, 0);
     assert.strictEqual(allowed.stdout.trim(), '');
-    const auditFile = path.join(home, 'claude-exceptions.jsonl');
     const lines = fs.readFileSync(auditFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.strictEqual(lines.length, 1);
     assert.strictEqual(lines[0].exception, 'tool');
+    assert.strictEqual(lines[0].subagentType, 'claude-only-tool');
 
     // Malformed stdin -> prints nothing, exits 0
     const broken = cp.spawnSync(process.execPath, [HOOK_SCRIPT], { env, input: '{not-json', encoding: 'utf8' });

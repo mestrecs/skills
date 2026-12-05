@@ -1,10 +1,13 @@
 'use strict';
 // PreToolUse routing guard. Shell inspection is a direct-invocation check, not a sandbox.
+const fs = require('fs');
+const path = require('path');
 const { DEFAULTS, loadConfig } = require('../config.cjs');
 const { recentCeiling, appendAuditLog } = require('../ceiling.cjs');
 const { isValidSessionId, readChatKey } = require('../engine-switch.cjs');
 
 const AGENT_TOOLS = new Set(['agent', 'task']);
+const TOOL_EXCEPTION_AGENT = 'claude-only-tool';
 const SHELL_TOOLS = new Set(['bash', 'powershell', 'monitor']);
 // Only tools that start Claude agents or run commands. Skill and WebFetch stay usable: blocking them would stop the
 // chat from using any skill (including this one) or reading a page; see references/guard-hook.md, "Known limits".
@@ -59,6 +62,15 @@ function formatAllowedToolsHint(guard) {
   return 'the named Claude-only tool is not allow-listed (no Claude-only tool exceptions are configured; run "reconfigure" if a connector was added).';
 }
 
+function hasProjectToolAgent(cwd) {
+  if (typeof cwd !== 'string') return false;
+  try {
+    return fs.existsSync(path.join(cwd, '.claude', 'agents', `${TOOL_EXCEPTION_AGENT}.md`));
+  } catch (_) {
+    return false;
+  }
+}
+
 function decide(input, readKey, readCeiling, config, writeAudit) {
   const tool = typeof input?.tool_name === 'string' ? input.tool_name.trim().toLowerCase() : '';
   if (!HANDLED_TOOLS.has(tool)) return null;
@@ -90,11 +102,20 @@ function decide(input, readKey, readCeiling, config, writeAudit) {
   const ceilingMs = cfg.switchOn?.ceilingValidMinutes * 60 * 1000;
   const hasCeiling = readCeiling || ((eng, ms) => recentCeiling(eng, undefined, undefined, ms));
 
-  let denial = 'include one exact line "CLAUDE-ONLY: ceiling" or "CLAUDE-ONLY: tool <name>" in the task prompt (leading comment for shell or Workflow).';
+  let denial = AGENT_TOOLS.has(tool)
+    ? 'include one exact line in the task prompt: "CLAUDE-ONLY: ceiling" or "CLAUDE-ONLY: tool <name>" (for the restricted agent or a matching allow-listed agent).'
+    : 'include "CLAUDE-ONLY: ceiling" as the leading comment.';
   let permitted = false;
   if (decl?.kind === 'tool') {
-    permitted = allowedNamedAgent || allowed(guard.toolExceptions, decl.detail);
-    if (!permitted) denial = formatAllowedToolsHint(guard);
+    if (!allowedNamedAgent && (!AGENT_TOOLS.has(tool) || type !== TOOL_EXCEPTION_AGENT)) {
+      denial = `"CLAUDE-ONLY: tool" only works with subagent_type "${TOOL_EXCEPTION_AGENT}" (no shell, no file writes); send the rest of the work to the ${engine} helper.`;
+    } else if (!allowedNamedAgent && !allowed(guard.toolExceptions, decl.detail)) {
+      denial = formatAllowedToolsHint(guard);
+    } else if (type === TOOL_EXCEPTION_AGENT && hasProjectToolAgent(input.cwd)) {
+      denial = `the project agent .claude/agents/${TOOL_EXCEPTION_AGENT}.md can override the restricted user agent. Rename or remove the project definition, or send the task to the ${engine} helper.`;
+    } else {
+      permitted = true;
+    }
   }
   if (decl?.kind === 'ceiling') {
     const enabled = cfg.engines || DEFAULTS.engines;

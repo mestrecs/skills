@@ -72,11 +72,12 @@ Always show the default value that will be used if the user skips a question, an
   - Max concurrent runs (`maxConcurrent`): `1` (Recommended — one Gemini helper per chat avoids exhausting shared quota).
   - Shared account (`sharedAccount`): `false` (Recommended) or `true` (with `sharePct` 1–100).
 
-## Finish: write config, install hook, and verify
+## Finish setup
 
-1. Merge these answers into `~/.engine-switch/config.json`, retaining other skills' settings. Write it (comment-free JSON; validate with `node scripts/config.cjs --validate ~/.engine-switch/config.json`). Example: `examples/engine-switch.config.json`.
-2. Show a one-screen summary of engines, defaults, fallback chain, thresholds, and guard rules.
-3. Ask the user to add this `PreToolUse` hook to `~/.claude/settings.json` (or `.claude/settings.json` in the repo), replacing `<skill-dir>` with the absolute path to this skill:
+1. If the confirmed `guard.toolExceptions` list has any entries, create `~/.claude/agents/` if needed and copy `<skill-dir>/agents/claude-only-tool.md` to `~/.claude/agents/claude-only-tool.md`. On `reconfigure`, copy the bundled file to the same destination again so the installed restrictions are current. Complete the copy before saving the exceptions. See the [Claude Code subagent documentation](https://code.claude.com/docs/en/sub-agents#choose-the-subagent-scope).
+2. Merge these answers into `~/.engine-switch/config.json`, retaining other skills' settings. Write it (comment-free JSON; validate with `node scripts/config.cjs --validate ~/.engine-switch/config.json`). Example: `examples/engine-switch.config.json`.
+3. Show a one-screen summary of engines, defaults, fallback chain, thresholds, and guard rules.
+4. Ask the user to add this `PreToolUse` hook to `~/.claude/settings.json` (or `.claude/settings.json` in the repo), replacing `<skill-dir>` with the absolute path to this skill:
 
 ```json
 {
@@ -96,11 +97,17 @@ Always show the default value that will be used if the user skips a question, an
 }
 ```
 
-4. Verify the hook runs cleanly on sample stdin:
+5. Verify the hook runs cleanly on sample stdin:
 
 ```bash
 echo '{"session_id":"11111111-1111-1111-1111-111111111111","tool_name":"Agent","tool_input":{"subagent_type":"general-purpose","prompt":"test"}}' | node <skill-dir>/scripts/hooks/engine-guard.cjs
 ```
+
+## Uninstall
+
+1. Clear `guard.toolExceptions` in `~/.engine-switch/config.json`.
+2. Remove `~/.claude/agents/claude-only-tool.md` if setup installed it.
+3. Remove the `engine-guard.cjs` hook entry from the settings file where it was added, then remove the skill directory.
 
 ## Config schema (`~/.engine-switch/config.json`)
 
