@@ -202,6 +202,9 @@ test('a failed Git query after finding the repo allows the command silently', ()
       args.includes(query) && !args.includes('--show-toplevel') ? null : guard.systemDeps.gitOut(dir, args) };
     assertDenied('claude', decide(event), /base branch/, command);
     assert.equal(guard.decide(event, unavailable), null, query);
+    // The push is let through, but a later commit in the main checkout is still checked.
+    const chained = input('claude', command + ' ; git -C "' + main + '" commit -m x', cwd);
+    assertDenied('claude', guard.decide(chained, unavailable), /worktree/, query + ' then commit');
   }
 
   const result = spawnSync(process.execPath, [hookScript], {

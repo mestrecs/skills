@@ -481,8 +481,8 @@ function decide(input, { windows, gitOut: runGit, readConfig: getConfig, isDirec
       queryFailed = output === null;
       return output;
     });
-    if (queryFailed) return null;
-    if (!reason) continue;
+    // A failed git query lets this command through, but the next commands are still checked.
+    if (queryFailed || !reason) continue;
     if (gemini) return { decision: 'deny', reason };
     return { hookSpecificOutput: {
       hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason,

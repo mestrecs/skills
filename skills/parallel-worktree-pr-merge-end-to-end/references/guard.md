@@ -13,7 +13,7 @@ The guard checks direct commands separated by `&&`, `||`, semicolons, pipes and 
 
 The first positional push argument selects the remote and takes precedence over `--repo`. For a plain push source, the guard uses the selected remote's first matching push refspec and then Git's upstream fallback where applicable. It reads effective config in one listing with the command's `-c` overrides. [Git's push implementation](https://github.com/git/git/blob/v2.56.0/builtin/push.c#L68-L132)
 
-When a recognized push has a destination the guard cannot resolve confidently, `basePush` blocks it if it could reach the base branch. The other rules allow commands when the guard cannot identify the action or target checkout. If a Git query fails after the repository is found, the hook lets the command proceed silently. The guard is intended to catch accidents in direct commands. Shell aliases, scripts, dynamic shell control flow and indirect calls such as the Git and GitHub commands run by `deliver.cjs` are outside that check.
+When a recognized push has a destination the guard cannot resolve confidently, `basePush` blocks it if it could reach the base branch. The other rules allow commands when the guard cannot identify the action or target checkout. If a Git query fails after the repository is found, the hook lets that command proceed silently and still checks the commands after it. The guard is intended to catch accidents in direct commands. A directory change whose output is piped (for example `Pop-Location -PassThru | Out-Null`), shell aliases, scripts, dynamic shell control flow and indirect calls such as the Git and GitHub commands run by `deliver.cjs` are outside that check.
 
 The rule also blocks `git push -n`, where Git uses `-n` as its dry-run option.
 
