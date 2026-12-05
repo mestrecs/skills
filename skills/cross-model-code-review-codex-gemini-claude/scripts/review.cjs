@@ -28,7 +28,7 @@ const GIT_VARS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'G
 const WATCHDOG_INTERVAL_MS = 60 * 1000;
 const DEFAULT_TIMEOUT_MINUTES = 60;
 const DEFAULT_MAX_CONCURRENT = 3;
-const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|spec|specs)\/|(?:^|\/)test_[^/]+\.[^/]+$|(?:\.(?:test|spec)|_test|_spec)\.[^/]+$/i;
+const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|spec|specs)\/|(?:^|\/)test_[^/]*\.[^/]+$|(?:\.(?:test|spec)|_test|_spec)\.[^/]+$/i;
 const DEPENDENCY_FILE_RE = new RegExp('(?:^|/)(?:' + [
   'package-lock\\.json', 'npm-shrinkwrap\\.json', 'yarn\\.lock', 'pnpm-lock\\.yaml', 'bun\\.lockb?', 'deno\\.lock',
   'requirements[^/]*\\.txt', 'Pipfile\\.lock', 'poetry\\.lock', 'uv\\.lock', 'pdm\\.lock',

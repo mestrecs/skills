@@ -419,11 +419,11 @@ test('fix budget blocks a changed lockfile, added manifest and package dependenc
 
 test('fix budget knows test_ files and lockfiles of other ecosystems', (t) => {
   const fixture = budgetFixture(t, {
-    tracked: { 'test_billing.py': 'a\nb\n', 'packages/web/bun.lock': '{}\n', 'poetry.lock': 'x\n' },
-    edits: { 'test_billing.py': 'b\na\n', 'packages/web/bun.lock': '{"v":1}\n', 'poetry.lock': 'y\n' },
+    tracked: { 'test_billing.py': 'a\nb\n', 'test_.py': 'keep\ndrop\n', 'packages/web/bun.lock': '{}\n', 'poetry.lock': 'x\n' },
+    edits: { 'test_billing.py': 'b\na\n', 'test_.py': 'keep\n', 'packages/web/bun.lock': '{"v":1}\n', 'poetry.lock': 'y\n' },
   });
   assertBudgetBlocked(fixture, /dependency change in "packages\/web\/bun\.lock", "poetry\.lock"/);
-  assert.match(fixture.report(), /test weakened.*test_billing\.py/);
+  assert.match(fixture.report(), /test weakened.*test_\.py.*test_billing\.py/);
   assert.equal(git(fixture.repo, ['status', '--porcelain']), '');
 });
 
