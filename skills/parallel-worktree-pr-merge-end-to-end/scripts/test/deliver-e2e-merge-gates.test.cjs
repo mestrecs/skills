@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const { deliver } = require('../deliver.cjs');
 const h = require('./_helpers.cjs');
 
@@ -81,7 +82,31 @@ test('e2e gitlab: a review-only commit must pass its own pipeline before merge',
   assert.deepEqual(h.ghState(w).prs.map((mr) => mr.sha), [verdictHead]);
 });
 
-test('e2e gitlab: a lost squash merge response resumes deploy, health, and cleanup once', async (t) => {
+test('e2e gitlab: retry without a local suite requires green CI for the same SHA', (t) => {
+  const w = h.makeWorld({ forge: 'gitlab', testCommand: null });
+  t.after(() => fs.rmSync(w.tmp, { recursive: true, force: true }));
+  const dir = h.newTask(w, 'ci-only');
+  const head = h.git(dir, ['rev-parse', 'HEAD']);
+  const base = h.mainSha(w);
+  w.env.FAKE_CHECKS_FAIL = '1';
+  assert.equal(h.deliver(w, dir, ['--wait-for-checks']).status, 4);
+
+  const retry = h.deliver(w, dir);
+  assert.equal(retry.status, 4, retry.stderr);
+  assert.match(retry.stderr, /GitLab pipeline did not pass/);
+  assert.equal(h.mainSha(w), base);
+  assert.ok(!h.ghState(w).calls.includes('mr merge'));
+
+  delete w.env.FAKE_CHECKS_FAIL;
+  const done = h.deliver(w, dir);
+  assert.equal(done.status, 0, done.stderr);
+  const { calls, prs } = h.ghState(w);
+  assert.ok(calls.slice(0, calls.indexOf('mr merge')).includes('PIPELINE ' + head + ' success'));
+  assert.deepEqual(prs.map((mr) => mr.sha), [head]);
+  assert.equal(h.runs(w), 0);
+});
+
+test('e2e gitlab: concurrent retries after a lost squash response finish once', async (t) => {
   const url = 'https://health.example.invalid';
   const w = h.makeWorld({ forge: 'gitlab', deploy: { mode: 'command', healthUrl: url,
     command: 'node -e "require(\'fs\').appendFileSync(require(\'path\').join(process.env.PARALLEL_PR_HOME, \'deployed\'), \'ok\')"' } });
@@ -101,14 +126,48 @@ test('e2e gitlab: a lost squash merge response resumes deploy, health, and clean
   const originalFetch = globalThis.fetch;
   const env = process.env;
   const healthChecks = [];
+  let signalHealth;
+  const atHealth = new Promise((resolve) => { signalHealth = resolve; });
+  let releaseHealth;
+  const healthResponse = new Promise((resolve) => { releaseHealth = () => resolve({ status: 200 }); });
+  const preload = path.join(w.tmp, 'retry-steps.cjs');
+  fs.writeFileSync(preload, `
+const cp = require('node:child_process');
+const spawn = cp.spawnSync;
+cp.spawnSync = (cmd, args, opts) => {
+  if (args[0]?.endsWith('worktree.cjs') && args[1] === 'remove') console.error('retry ran cleanup');
+  return spawn(cmd, args, opts);
+};
+globalThis.fetch = async () => { console.error('retry ran health'); return { status: 200 }; };
+`);
+  const args = ['--dir', dir, '--body', path.join(w.tmp, 'body.md'), '--squash'];
   process.env = w.env;
-  globalThis.fetch = async (requested) => {
+  globalThis.fetch = (requested) => {
     healthChecks.push({ requested, hasWorktree: fs.existsSync(dir), deployed: fs.existsSync(marker) });
-    return { status: 200 };
+    signalHealth();
+    return healthResponse;
   };
   try {
-    assert.equal(await deliver(['--dir', dir, '--body', path.join(w.tmp, 'body.md'), '--squash']), 0);
+    const first = deliver(args);
+    await Promise.race([atHealth, first.then(() => assert.fail('first retry did not reach health'))]);
+    const second = spawn(process.execPath, ['--require', preload, path.join(h.SCRIPTS, 'deliver.cjs'), ...args, '--max-wait', '10'],
+      { cwd: w.repo, env: w.env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    second.stderr.setEncoding('utf8').on('data', (chunk) => {
+      stderr += chunk;
+      if (/waiting for the merge lock|retry ran health/.test(stderr)) releaseHealth();
+    });
+    const secondExit = new Promise((resolve, reject) => {
+      second.on('error', reject);
+      second.on('close', resolve);
+    }).finally(releaseHealth);
+    const [firstCode, secondCode] = await Promise.all([first, secondExit]);
+    assert.equal(firstCode, 0);
+    assert.equal(secondCode, 0, stderr);
+    assert.match(stderr, /waiting for the merge lock/);
+    assert.doesNotMatch(stderr, /retry ran (health|cleanup)/);
   } finally {
+    releaseHealth();
     globalThis.fetch = originalFetch;
     process.env = env;
   }
@@ -118,7 +177,7 @@ test('e2e gitlab: a lost squash merge response resumes deploy, health, and clean
   const { prs, calls } = h.ghState(w);
   assert.equal(prs.length, 1);
   assert.equal(calls.filter((call) => call === 'mr merge').length, 1);
-  assert.deepEqual(calls.slice(-2), ['mr list merged', 'mr view']);
+  assert.deepEqual(calls.slice(-3), ['mr list merged', 'mr view', 'mr list merged']);
   assert.equal(h.mainSha(w), landed);
 });
 

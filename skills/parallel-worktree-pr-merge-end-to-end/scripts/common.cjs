@@ -122,7 +122,8 @@ function tryLockUpdate(file) {
   let renameError;
   try {
     fs.writeFileSync(path.join(candidate, owner), '');
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      if (attempt > 0) sleepSync(10);
       try {
         fs.renameSync(candidate, dir);
         published = true;
@@ -136,7 +137,8 @@ function tryLockUpdate(file) {
         if (e.code !== 'ENOENT') throw e;
         continue;
       }
-      if (current && pidAlive(Number(current.split('-')[0]))) return null;
+      if (current && pidAlive(Number(current.split('-')[0])) &&
+          fs.statSync(path.join(dir, current), { throwIfNoEntry: false })) return null;
       removeLockUpdate(dir, current);
     }
     // A Windows permission error can signal a collision. Only a live owner

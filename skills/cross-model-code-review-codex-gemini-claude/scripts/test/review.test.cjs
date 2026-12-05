@@ -196,6 +196,43 @@ test('buildReviewCommand builds expected CLI args for codex, gemini, agy, and cl
   assert.deepStrictEqual(cl.args, ['-p', '--output-format', 'json', '--permission-mode', 'acceptEdits', '--model', 'sonnet', '--effort', 'medium']);
 });
 
+test('GitLab review filters env keys and skips GitHub options', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'es-rev-env-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const { repo } = makeTempRepoWithBranch(tmp);
+  git(repo, ['config', 'remote.origin.url', 'https://gitlab.com/acme/billing.git']);
+  const glab = path.join(tmp, 'glab.cjs');
+  fs.writeFileSync(glab, "console.log(JSON.stringify({ sha: '" + '0'.repeat(40) + "' }));\n");
+
+  const savedEnv = process.env;
+  const spawn = cp.spawnSync;
+  let envScans = 0;
+  let scansAtOriginLookup;
+  const env = { ...savedEnv, ENGINE_SWITCH_HOME: tmp, ENGINE_SWITCH_CHAT: '', ENGINE_SWITCH_GLAB: glab, GIT_DIR: 'unused' };
+  process.env = new Proxy(env, {
+    ownKeys(target) { envScans++; return Reflect.ownKeys(target); },
+    get(target, key) {
+      assert.notEqual(key, 'GIT_DIR', 'an excluded environment value was read');
+      return target[key];
+    },
+  });
+  cp.spawnSync = (bin, args, opts) => {
+    if (args[0] === 'remote') scansAtOriginLookup = envScans;
+    const result = spawn(bin, args, opts);
+    if (args[1] === '--abbrev-ref') envScans = 0;
+    return result;
+  };
+  const error = t.mock.method(console, 'error', () => {});
+  try {
+    assert.equal(await r.main(['--pr', '17', '--dir', repo]), 1);
+    assert.match(error.mock.calls.at(-1).arguments[0], /does not match PR head/);
+    assert.equal(scansAtOriginLookup, 1, 'only the Git origin lookup builds its environment');
+  } finally {
+    cp.spawnSync = spawn;
+    process.env = savedEnv;
+  }
+});
+
 for (const forge of ['github', 'gitlab']) test(forge + ' PR review with fake codex commits reviewer fix and writes reviews/REVIEW-PR<n>.md for new head', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'es-rev-pr-'));
   const home = path.join(tmp, 'home');

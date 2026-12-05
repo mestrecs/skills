@@ -375,8 +375,10 @@ function isStaleLock(info, ctx) {
 // ---------- I/O ----------
 
 function cleanEnv(extra) {
-  const env = Object.assign({}, process.env);
-  for (const k of GIT_VARS) delete env[k];
+  const env = {};
+  for (const key of Object.keys(process.env)) {
+    if (!GIT_VARS.includes(key)) env[key] = process.env[key];
+  }
   return Object.assign(env, extra || {});
 }
 
@@ -817,7 +819,7 @@ async function main(argv) {
   if (flags.pr) {
     let pr;
     try {
-      pr = createForge(dir, cfg.forge, flags.repo, { env: cleanEnv() }).viewPr(flags.pr);
+      pr = createForge(dir, cfg.forge, flags.repo, { get env() { return cleanEnv(); } }).viewPr(flags.pr);
     } catch (error) {
       console.error('[review] could not read PR #' + flags.pr + ': ' + error.message);
       return 1;

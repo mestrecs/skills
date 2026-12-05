@@ -40,6 +40,25 @@ test('tryAcquireSlot: respects the number of slots', () => {
   assert.strictEqual(c.tryAcquireSlot(dir, 2, {}, 0), null);
 });
 
+test('tryCreateLock retries twice-released update guards', (t) => {
+  const dir = h.tmpDir('ppr-lock-released-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'merge.lock');
+  const rename = fs.renameSync;
+  let attempts = 0;
+  fs.renameSync = (source, target) => {
+    if (target === file + '.update' && ++attempts <= 2) {
+      // The competitor released the guard before readdir can inspect it.
+      throw Object.assign(new Error('update guard collision'), { code: 'EEXIST' });
+    }
+    rename(source, target);
+  };
+  try { assert.equal(c.tryCreateLock(file, {}, 0), true); }
+  finally { fs.renameSync = rename; }
+  assert.equal(attempts, 3);
+  c.releaseLock(file);
+});
+
 test('tryCreateLock: only one stale-lock contender enters the critical section', (t) => {
   const dir = h.tmpDir('ppr-lock-race-');
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

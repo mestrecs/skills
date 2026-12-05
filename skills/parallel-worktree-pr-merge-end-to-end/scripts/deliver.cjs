@@ -121,7 +121,6 @@ function syncWithBase(dir, base) {
 }
 
 function runTests(dir, cfg) {
-  if (!cfg.testCommand) { say('no testCommand configured: skipping the suite'); return true; }
   const commands = [].concat(cfg.testCommand);
   const r = common.run(process.execPath, [path.join(__dirname, 'test-queue.cjs'), '--batch', '--', ...commands], { cwd: dir });
   if (r.stderr.trim()) console.error(r.stderr.trimEnd());
@@ -266,11 +265,14 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
   if (isGitLab && flags['author-email']) throw new Stop(2, '--author-email is GitHub-only');
   const forge = createForge(cfg, dir);
   const previousHead = isGitLab ? sha(dir, 'HEAD') : null;
+  const cleanupRoot = isGitLab && branch.startsWith('pr/') ? mainRoot(dir) : null;
   const maxWaitMs = Number(flags['max-wait'] || 900) * 1000;
-  const resume = (n) => {
+  const resume = async (n) => {
     record.pr = n;
     say('MR ' + n + ' already merged');
-    return finishDelivery({ cfg, forge, dir, branch, n, recordTime });
+    const lock = time('mergeQueue', () => acquireMergeLock(cfg, forge, maxWaitMs));
+    try { return await finishDelivery({ cfg, forge, dir, branch, cleanupRoot, n, recordTime }); }
+    finally { common.releaseLock(lock); }
   };
   if (previousHead) {
     let merged;
@@ -296,8 +298,21 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
     const q = time('quickCheck', () => common.run(cfg.quickCheckCommand, [], { cwd: dir, shell: true }));
     if (q.status !== 0) { console.error(common.tail(q.stdout + q.stderr, 40)); throw new Stop(6, 'quick check failed'); }
   }
-  if (!time('tests', () => runTests(dir, cfg))) throw new Stop(6, 'tests are red');
-  const tested = { head: sha(dir, 'HEAD'), base: sha(dir, 'origin/' + base) };
+  const baseSha = () => sha(dir, 'origin/' + base);
+  const snapshot = () => ({ head: sha(dir, 'HEAD'), base: baseSha() });
+  const testHead = (failure) => {
+    const before = isGitLab ? snapshot() : null;
+    if (!time('tests', () => runTests(dir, cfg))) throw new Stop(6, failure);
+    const after = snapshot();
+    if (before && (before.head !== after.head || before.base !== after.base)) {
+      throw new Stop(4, 'head or base moved during the local suite; rerun delivery');
+    }
+    return after;
+  };
+  let tested = null;
+  if (cfg.testCommand) tested = testHead('tests are red');
+  else say('no testCommand configured: skipping the suite');
+  let baseline = tested || snapshot();
   time('push', () => pushBranch(dir, branch));
 
   // 3. pull request
@@ -352,36 +367,42 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
   let merged = null;
   try {
     if (!time('sync', () => syncWithBase(dir, base))) throw new Stop(5, 'conflict with ' + base + ' while waiting for the merge lock');
-    const state = {
-      testedHead: tested.head, testedBase: tested.base, head: sha(dir, 'HEAD'), baseNow: sha(dir, 'origin/' + base),
-      filesSinceTested: changedFiles(dir, tested.head, 'HEAD'),
-    };
-    if (needRetest(state)) {
-      say('base or code moved since the tests: running the suite again');
-      if (!time('tests', () => runTests(dir, cfg))) throw new Stop(6, 'tests are red after syncing');
-      tested.head = sha(dir, 'HEAD');
-      tested.base = sha(dir, 'origin/' + base);
+    const needsRetest = (from, to) => needRetest({
+      testedHead: from.head, testedBase: from.base, head: to.head, baseNow: to.base,
+      filesSinceTested: changedFiles(dir, from.head, to.head),
+    });
+    if (needsRetest(baseline, snapshot())) {
+      if (tested) {
+        say('base or code moved since the tests: running the suite again');
+        tested = testHead('tests are red after syncing');
+      }
+      baseline = tested || snapshot();
       time('push', () => pushBranch(dir, branch));
     }
-    const head = sha(dir, 'HEAD');
+    const current = snapshot();
+    const { head } = current;
+    const pipelineRequired = isGitLab && (!tested ||
+      (head !== tested.head && !needsRetest(tested, current)));
+    if (pipelineRequired) time('checks', () => waitForChecks(cfg, forge, n, head, dir, current.base));
     files = changedFiles(dir, 'origin/' + base, 'HEAD');
     const gate = time('gate', () => decideGate({
       pushed: remoteHead(dir, branch) === head,
       upToDate: isAncestor(dir, 'origin/' + base, 'HEAD'),
-      testsGreen: !needRetest({ testedHead: tested.head, testedBase: tested.base, head, baseNow: sha(dir, 'origin/' + base), filesSinceTested: changedFiles(dir, tested.head, head) }),
+      testsGreen: isGitLab ? pipelineRequired || (tested?.head === head && tested.base === current.base)
+        : !needsRetest(baseline, current),
       reviewRequired: review.needsReview(cfg.review, files),
       review: review.needsReview(cfg.review, files) ? reviewGate(dir, cfg, n) : { ok: true },
     }));
     if (!gate.ok) throw new Stop(4, 'gate refused: ' + gate.reason);
-    // A review-only commit can skip the local suite, so GitLab must test that SHA in CI.
-    if (flags['wait-for-checks'] || (isGitLab && head !== tested.head)) {
-      time('checks', () => waitForChecks(cfg, forge, n, head, dir, tested.base));
+    if (flags['wait-for-checks'] && !pipelineRequired) {
+      time('checks', () => waitForChecks(cfg, forge, n, head, dir, baseline.base));
     }
     try {
       time('merge', () => forge.mergePr(n, { headSha: head, squash: flags.squash, authorEmail: flags['author-email'] }));
     } catch (error) { throw new Stop(4, 'merge refused: ' + error.message); }
     merged = head;
     say('merged PR ' + n + ' at ' + head.slice(0, 8));
+    if (isGitLab) return await finishDelivery({ cfg, forge, dir, branch, cleanupRoot, n, merged, recordTime });
   } finally {
     common.releaseLock(lockFile);
   }
@@ -389,14 +410,18 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
 }
 
 // After the merge, failures exit 1. Keep GitLab's worktree available to retry deploy.
-async function finishDelivery({ cfg, forge, dir, branch, n, merged, recordTime }) {
+async function finishDelivery({ cfg, forge, dir, branch, cleanupRoot, n, merged, recordTime }) {
   const isGitLab = cfg.forge === 'gitlab';
+  // GitLab holds the merge lock here. Keep progress outside the worktree being removed.
+  const progress = isGitLab ? path.join(common.parallelHome(), forge.lockKey + '-mr-' + n) : null;
+  const finished = (step) => progress && fs.statSync(progress + step, { throwIfNoEntry: false });
+  const mark = (step) => fs.writeFileSync(progress + step, '', { flag: 'wx' });
   const problems = [];
   const cleanup = () => {
     const started = performance.now();
     try {
       if (branch.startsWith('pr/')) {
-        const r = common.run(process.execPath, [path.join(__dirname, 'worktree.cjs'), 'remove', branch.slice(3), '--delete-branch'], { cwd: mainRoot(dir) });
+        const r = common.run(process.execPath, [path.join(__dirname, 'worktree.cjs'), 'remove', branch.slice(3), '--delete-branch'], { cwd: cleanupRoot || mainRoot(dir) });
         if (r.status !== 0) problems.push('cleanup: ' + common.tail(r.stderr, 5));
       }
     } catch (e) { problems.push('cleanup: ' + e.message); }
@@ -405,14 +430,23 @@ async function finishDelivery({ cfg, forge, dir, branch, n, merged, recordTime }
   if (!isGitLab) cleanup();
   const deployStarted = performance.now();
   try {
-    if (isGitLab || cfg.deploy.mode === 'vps-actions') {
-      merged = forge.mergeCommit(n);
-      if (!merged) throw new Error('could not identify the merge commit for deploy');
+    if (finished('.done')) return 0;
+    if (!finished('.deployed')) {
+      if (isGitLab || cfg.deploy.mode === 'vps-actions') {
+        merged = forge.mergeCommit(n);
+        if (!merged) throw new Error('could not identify the merge commit for deploy');
+      }
+      await deploy(cfg, forge, merged);
+      if (isGitLab) mark('.deployed');
     }
-    await deploy(cfg, forge, merged);
   } catch (e) { problems.push(e.message); }
   finally { recordTime('deploy', deployStarted); }
-  if (isGitLab && !problems.length) cleanup();
+  if (isGitLab && !problems.length) {
+    cleanup();
+    if (!problems.length) {
+      try { mark('.done'); } catch (e) { problems.push(e.message); }
+    }
+  }
   if (problems.length) {
     for (const p of problems) say('POST-MERGE PROBLEM: ' + p);
     return 1;

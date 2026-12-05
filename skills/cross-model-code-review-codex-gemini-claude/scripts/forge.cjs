@@ -11,7 +11,8 @@ function gh(args, opts) {
 }
 
 function git(cwd, args) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)$/i.test(k)));
+  const keys = Object.keys(process.env).filter((key) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)$/i.test(key));
+  const env = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   return spawnCliSync('git', args, { cwd, env, encoding: 'utf8', timeout: 10000 });
 }
 
