@@ -8,15 +8,7 @@ const { loadConfig, mainRoot } = require('./config.cjs');
 const { parseWorktreeList, removeWorktree } = require('./worktree.cjs');
 const { dirtyFiles } = require('./deliver.cjs');
 const { createForge } = require('./forge.cjs');
-
-// PURE. prMerged: true | false | null (unknown, e.g. gh missing)
-function decideCleanup(i) {
-  if (i.dirty) return { remove: false, reason: 'has uncommitted changes' };
-  if (!i.logEmpty && !i.exactMergedHead) return { remove: false, reason: 'has commits not in the base' };
-  if (i.prMerged === null) return { remove: false, reason: 'cannot confirm the PR is merged' };
-  if (i.prMerged === false) return { remove: false, reason: 'no merged PR for this branch' };
-  return { remove: true, reason: 'merged' };
-}
+const { decideCleanup } = require('./cleanup-decision.cjs');
 
 function prMerged(forge, branch, head) {
   try { return forge.listMerged(branch).some((pr) => !head || pr.headSha === head); } catch (error) {

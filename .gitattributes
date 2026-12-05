@@ -4,3 +4,5 @@
 /skills/*/scripts/engine-switch.cjs text eol=lf
 /skills/*/scripts/review-round.cjs text eol=lf
 /skills/*/scripts/forge-host.cjs text eol=lf
+/skills/*/scripts/cleanup-decision.cjs text eol=lf
+/skills/*/scripts/test/forge-fixtures.cjs text eol=lf

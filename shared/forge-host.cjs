@@ -56,8 +56,9 @@ function ghError(result, fallback) {
 // overrides and HTTP debugging can bypass that selection or expose auth headers.
 const GLAB_OVERRIDES = /^(GITLAB_(?:HOST|API_HOST|SSH_HOST|URI|URL|REPO|TOKEN|ACCESS_TOKEN|CI)|GLAB_(?:TOKEN|API_PROTOCOL|DEBUG.*)|GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)|API_PROTOCOL|OAUTH_TOKEN|CI_JOB_TOKEN|DEBUG|FORCE_COLOR|CLICOLOR_FORCE)$/i;
 
-function glabClient(stubKey, cwd) {
+function glabClient(stubKey, cwd, runCommand) {
   function run(args, host, input) {
+    if (runCommand) return runCommand(args, host, input);
     const env = Object.create(null);
     for (const key of Object.keys(process.env)) {
       if (!GLAB_OVERRIDES.test(key)) env[key] = process.env[key];

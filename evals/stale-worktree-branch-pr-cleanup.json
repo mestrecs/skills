@@ -1,0 +1,20 @@
+{
+  "skill": "stale-worktree-branch-pr-cleanup",
+  "should_trigger": [
+    { "prompt": "Run a janitor pass after a week of parallel agents. Show me what you'd remove first.", "reason": "Requests a whole-repo dry run after parallel work." },
+    { "prompt": "Merged branches are piling up. Clean the local branches and worktrees that are safe to remove.", "reason": "Requests removal of verified merged local branches and eligible worktrees." },
+    { "prompt": "Find abandoned Git worktree registrations and orphaned folders under ../widgets-wt.", "reason": "Requests a Git prune preview and a report-only orphan folder scan." },
+    { "prompt": "List old open GitLab MRs that haven't been updated in 30 days and include drafts and conflicts.", "reason": "Requests the stale open MR report with an age override." },
+    { "prompt": "Some tasks were squash-merged. Can we safely clean up their leftover branches?", "reason": "Requests cleanup using exact merged PR head evidence." },
+    { "prompt": "During the cleanup, report whether the submodule pointer and deployed SHA lag behind main.", "reason": "Requests the submodule and deploy drift portions of the sweep." },
+    { "prompt": "Which merged branches could we remove from origin during a stale cleanup pass? Just preview it.", "reason": "Requests previewing opt-in remote branch deletion." },
+    { "prompt": "Sweep stale worktrees in this repo even though gh is missing. Keep anything you can't verify from Git.", "reason": "Requests an ancestry-only sweep when the forge CLI is unavailable." }
+  ],
+  "should_not_trigger": [
+    { "prompt": "Run the tests, open a PR for this branch and merge it after review.", "reason": "Requests delivery of an active change through the PR and merge workflow." },
+    { "prompt": "Review PR #83 for regressions with a different model.", "reason": "Requests cross-model review of an active PR." },
+    { "prompt": "Create three separate worktrees for the agents and share the test queue.", "reason": "Requests setup for parallel delivery." },
+    { "prompt": "Close PR #7 and leave a comment explaining why.", "reason": "Requests PR mutations outside the report-only stale PR feature." },
+    { "prompt": "Bump the submodule pointer and deploy the new revision to production.", "reason": "Requests changing a gitlink and deploying, while the sweep only reports drift." }
+  ]
+}

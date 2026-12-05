@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="480" viewBox="0 0 900 480" role="img" aria-label="Terminal replay previewing removal of a merged worktree and branch, keeping a dirty worktree, then applying cleanup and reporting a stale pull request">
+<style>
+text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace;font-size:12.5px;white-space:pre}
+@keyframes k0{0%,3%{opacity:0}4.2%,92%{opacity:1}96%,100%{opacity:0}}.l0{opacity:0;animation:k0 24s infinite}
+@keyframes k1{0%,7%{opacity:0}8.2%,92%{opacity:1}96%,100%{opacity:0}}.l1{opacity:0;animation:k1 24s infinite}
+@keyframes k2{0%,11%{opacity:0}12.2%,92%{opacity:1}96%,100%{opacity:0}}.l2{opacity:0;animation:k2 24s infinite}
+@keyframes k3{0%,15%{opacity:0}16.2%,92%{opacity:1}96%,100%{opacity:0}}.l3{opacity:0;animation:k3 24s infinite}
+@keyframes k4{0%,19%{opacity:0}20.2%,92%{opacity:1}96%,100%{opacity:0}}.l4{opacity:0;animation:k4 24s infinite}
+@keyframes k5{0%,23%{opacity:0}24.2%,92%{opacity:1}96%,100%{opacity:0}}.l5{opacity:0;animation:k5 24s infinite}
+@keyframes k6{0%,27%{opacity:0}28.2%,92%{opacity:1}96%,100%{opacity:0}}.l6{opacity:0;animation:k6 24s infinite}
+@keyframes k7{0%,31%{opacity:0}32.2%,92%{opacity:1}96%,100%{opacity:0}}.l7{opacity:0;animation:k7 24s infinite}
+@keyframes k8{0%,35%{opacity:0}36.2%,92%{opacity:1}96%,100%{opacity:0}}.l8{opacity:0;animation:k8 24s infinite}
+@keyframes k9{0%,44%{opacity:0}45.2%,92%{opacity:1}96%,100%{opacity:0}}.l9{opacity:0;animation:k9 24s infinite}
+@keyframes k10{0%,49%{opacity:0}50.2%,92%{opacity:1}96%,100%{opacity:0}}.l10{opacity:0;animation:k10 24s infinite}
+@keyframes k11{0%,53%{opacity:0}54.2%,92%{opacity:1}96%,100%{opacity:0}}.l11{opacity:0;animation:k11 24s infinite}
+@keyframes k12{0%,57%{opacity:0}58.2%,92%{opacity:1}96%,100%{opacity:0}}.l12{opacity:0;animation:k12 24s infinite}
+@keyframes k13{0%,61%{opacity:0}62.2%,92%{opacity:1}96%,100%{opacity:0}}.l13{opacity:0;animation:k13 24s infinite}
+@keyframes k14{0%,65%{opacity:0}66.2%,92%{opacity:1}96%,100%{opacity:0}}.l14{opacity:0;animation:k14 24s infinite}
+@keyframes k15{0%,69%{opacity:0}70.2%,92%{opacity:1}96%,100%{opacity:0}}.l15{opacity:0;animation:k15 24s infinite}
+@keyframes k16{0%,73%{opacity:0}74.2%,92%{opacity:1}96%,100%{opacity:0}}.l16{opacity:0;animation:k16 24s infinite}
+@keyframes k17{0%,77%{opacity:0}78.2%,92%{opacity:1}96%,100%{opacity:0}}.l17{opacity:0;animation:k17 24s infinite}
+@keyframes k18{0%,81%{opacity:0}82.2%,92%{opacity:1}96%,100%{opacity:0}}.l18{opacity:0;animation:k18 24s infinite}
+@keyframes k19{0%,38%{opacity:0}39.2%,92%{opacity:1}96%,100%{opacity:0}}.l19{opacity:0;animation:k19 24s infinite}
+@keyframes k20{0%,84%{opacity:0}85.2%,92%{opacity:1}96%,100%{opacity:0}}.l20{opacity:0;animation:k20 24s infinite}
+@media (prefers-reduced-motion:reduce){text[class]{animation:none;opacity:1}}
+</style>
+<rect width="900" height="480" rx="10" fill="#0d1117"/>
+<rect width="900" height="36" rx="10" fill="#161b22"/><rect y="26" width="900" height="10" fill="#161b22"/>
+<circle cx="22" cy="18" r="6" fill="#ff5f56"/><circle cx="42" cy="18" r="6" fill="#ffbd2e"/><circle cx="62" cy="18" r="6" fill="#27c93f"/>
+<text x="450" y="23" text-anchor="middle" fill="#8b949e">repo cleanup</text>
+<text x="24" y="61" fill="#3fb950">$</text><text x="40" y="61" fill="#e6edf3">node ~/.agents/skills/stale-worktree-branch-pr-cleanup/scripts/sweep.cjs</text>
+<text class="l0" x="24" y="85" fill="#e6edf3" font-weight="bold">2 would remove, 5 kept, 2 report-only</text>
+<text class="l1" x="24" y="105" fill="#8b949e">kept worktree /work/widgets (main worktree)</text>
+<text class="l2" x="24" y="125" fill="#58a6ff">would remove worktree /work/widgets-wt/search (merged by ancestry)</text>
+<text class="l3" x="24" y="145" fill="#ffbd2e">kept worktree /work/widgets-wt/billing (has uncommitted changes)</text>
+<text class="l4" x="24" y="165" fill="#8b949e">kept local branch billing (checked out)</text>
+<text class="l5" x="24" y="185" fill="#8b949e">kept local branch main (protected branch)</text>
+<text class="l6" x="24" y="205" fill="#58a6ff">would remove local branch search (merged by ancestry)</text>
+<text class="l7" x="24" y="225" fill="#8b949e">kept remote branch main (protected branch)</text>
+<text class="l8" x="24" y="245" fill="#8b949e">report remote branch search (merged by ancestry)</text>
+<text class="l19" x="24" y="265" fill="#8b949e">report PR #42 (stale, draft, conflicts no)</text>
+<text class="l9" x="24" y="297" fill="#58a6ff">$ node ~/.agents/skills/stale-worktree-branch-pr-cleanup/scripts/sweep.cjs --apply</text>
+<text class="l10" x="24" y="321" fill="#3fb950" font-weight="bold">2 removed, 5 kept, 2 report-only</text>
+<text class="l11" x="24" y="337" fill="#8b949e">kept worktree /work/widgets (main worktree)</text>
+<text class="l12" x="24" y="353" fill="#7ee787">removed worktree /work/widgets-wt/search (merged by ancestry)</text>
+<text class="l13" x="24" y="369" fill="#ffbd2e">kept worktree /work/widgets-wt/billing (has uncommitted changes)</text>
+<text class="l14" x="24" y="385" fill="#8b949e">kept local branch billing (checked out)</text>
+<text class="l15" x="24" y="401" fill="#8b949e">kept local branch main (protected branch)</text>
+<text class="l16" x="24" y="417" fill="#7ee787">removed local branch search (merged by ancestry)</text>
+<text class="l17" x="24" y="433" fill="#8b949e">kept remote branch main (protected branch)</text>
+<text class="l18" x="24" y="449" fill="#8b949e">report remote branch search (merged by ancestry)</text>
+<text class="l20" x="24" y="465" fill="#8b949e">report PR #42 (stale, draft, conflicts no)</text>
+</svg>

@@ -8,6 +8,15 @@ const destinations = {
   'forge-host.cjs': [
     'skills/cross-model-code-review-codex-gemini-claude/scripts/forge-host.cjs',
     'skills/parallel-worktree-pr-merge-end-to-end/scripts/forge-host.cjs',
+    'skills/stale-worktree-branch-pr-cleanup/scripts/forge-host.cjs',
+  ],
+  'cleanup-decision.cjs': [
+    'skills/parallel-worktree-pr-merge-end-to-end/scripts/cleanup-decision.cjs',
+    'skills/stale-worktree-branch-pr-cleanup/scripts/cleanup-decision.cjs',
+  ],
+  'forge-fixtures.cjs': [
+    'skills/parallel-worktree-pr-merge-end-to-end/scripts/test/forge-fixtures.cjs',
+    'skills/stale-worktree-branch-pr-cleanup/scripts/test/forge-fixtures.cjs',
   ],
   'ceiling.cjs': [
     'skills/codex-gemini-subagents-for-claude-code/scripts/ceiling.cjs',

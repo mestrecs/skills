@@ -34,6 +34,13 @@
       "source": "./",
       "strict": false,
       "skills": ["./skills/claude-code-subagent-model-routing"]
+    },
+    {
+      "name": "stale-worktree-cleanup",
+      "description": "Run a janitor pass after parallel agents leave stale worktrees, leftover merged branches or old PRs and MRs. Preview safe cleanup, apply eligible removals, and report orphan folders, submodule lag and deploy drift.",
+      "source": "./",
+      "strict": false,
+      "skills": ["./skills/stale-worktree-branch-pr-cleanup"]
     }
   ]
 }

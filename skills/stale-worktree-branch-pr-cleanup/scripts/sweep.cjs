@@ -1,0 +1,305 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { git, out, commit, worktrees, identity, contains, shaPattern } = require('./git.cjs');
+const { repository, loadConfig, duration } = require('./config.cjs');
+const { inspectForge } = require('./forge.cjs');
+const { decideCleanup } = require('./cleanup-decision.cjs');
+const { reportDrift } = require('./drift.cjs');
+
+const usage = 'Usage: node sweep.cjs [--apply] [--json] [--remote] [--hours N] [--days N]';
+
+function options(argv) {
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i].slice(2);
+    if (!argv[i].startsWith('--') || Object.hasOwn(flags, flag)) throw new Error(usage);
+    if (['apply', 'json', 'remote'].includes(flag)) flags[flag] = true;
+    else if (['hours', 'days'].includes(flag) && /^\d+(?:\.\d+)?$/.test(argv[i + 1] || '') &&
+      duration(Number(argv[i + 1]))) flags[flag] = Number(argv[++i]);
+    else throw new Error(usage);
+  }
+  return flags;
+}
+
+function report(flags, status, items) {
+  const totals = { removed: 0, wouldRemove: 0, kept: 0, reportOnly: 0 };
+  for (const item of items) totals[item.action]++;
+  if (flags.json) console.log(JSON.stringify({ mode: flags.apply ? 'apply' : 'dry-run', status, totals, items }, null, 2));
+  else {
+    const count = flags.apply ? totals.removed + ' removed' : totals.wouldRemove + ' would remove';
+    console.log(count + ', ' + totals.kept + ' kept, ' + totals.reportOnly + ' report-only');
+    const verbs = { removed: 'removed', wouldRemove: 'would remove', kept: 'kept', reportOnly: 'report' };
+    for (const item of items) {
+      const name = item.name.replace(/[\x00-\x1f\x7f]/g, (char) => JSON.stringify(char).slice(1, -1));
+      console.log(verbs[item.action] + ' ' + item.kind + ' ' + name + ' (' + item.reason + ')');
+    }
+  }
+  return status;
+}
+
+function acquireLock(commonDir) {
+  const file = path.join(commonDir, 'stale-cleanup.lock');
+  let fd;
+  try { fd = fs.openSync(file, 'wx', 0o600); } catch (error) {
+    if (error.code === 'EEXIST') return null;
+    throw error;
+  }
+  const release = () => {
+    try { fs.rmSync(file, { force: true }); } catch (_) { /* leave the lock for inspection */ }
+  };
+  try {
+    try { fs.writeFileSync(fd, String(process.pid) + '\n'); } finally { fs.closeSync(fd); }
+  } catch (error) {
+    release();
+    throw error;
+  }
+  process.once('exit', release);
+  return () => { process.removeListener('exit', release); release(); };
+}
+
+function branches(root, prefix) {
+  const result = git(root, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)', prefix]);
+  if (result.status !== 0) throw new Error('Cannot read branch refs.');
+  return result.stdout.split(/\r?\n/).filter(Boolean).map((line) => {
+    const [ref, sha, target] = line.split('\0');
+    return { ref, sha, target, name: ref.slice(prefix.length) };
+  }).filter((branch) => !branch.target && shaPattern.test(branch.sha));
+}
+
+function mergeEvidence(root, base, forge, name, sha) {
+  const log = git(root, ['log', '--format=%H', '-1', base + '..' + sha, '--']);
+  if (log.status !== 0) return { remove: false, reason: 'cannot read branch history' };
+  const logEmpty = log.stdout === '';
+  const exactMergedHead = forge.merged?.get(name)?.has(sha) === true;
+  const decision = decideCleanup({ logEmpty, exactMergedHead }, false);
+  return decision.remove ? { ...decision, ancestry: logEmpty, reason: logEmpty ? 'merged by ancestry' : 'merged PR/MR matches tip' } : decision;
+}
+
+function activeOperation(dir) {
+  return ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'BISECT_START',
+    'REVERT_HEAD', 'sequencer', 'index.lock'].some((name) =>
+    fs.statSync(path.join(dir, name), { throwIfNoEntry: false }));
+}
+
+function assessWorktree(entry, root, cwd, protectedNames, staleMs, now, evidence) {
+  if (identity(entry.path) === identity(root)) return 'main worktree';
+  if (contains(entry.path, cwd)) return 'current worktree';
+  if (entry.locked) return 'locked';
+  if (protectedNames.has(entry.branch)) return 'protected branch';
+  if (entry.prunable) return 'missing or invalid worktree';
+  try {
+    const dir = out(entry.path, ['rev-parse', '--absolute-git-dir']);
+    const top = out(entry.path, ['rev-parse', '--show-toplevel']);
+    if (!dir || !top || identity(top) !== identity(entry.path)) return 'cannot verify worktree';
+    if (activeOperation(dir)) return 'Git operation in progress';
+    if (!entry.branch) return 'no branch (detached HEAD)';
+    const status = git(entry.path, ['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none']);
+    if (status.status !== 0) return 'cannot verify worktree status';
+    if (status.stdout !== '') return 'has uncommitted changes';
+    const tip = out(entry.path, ['show', '-s', '--format=%ct', entry.head, '--']);
+    const index = fs.statSync(path.join(dir, 'index'));
+    if (!/^\d+$/.test(tip) || !index.isFile()) return 'cannot verify worktree age';
+    if (now - Math.max(Number(tip) * 1000, index.mtimeMs) < staleMs) return 'recent activity';
+  } catch (_) { return 'cannot verify worktree state'; }
+  const proof = evidence(entry.branch, entry.head);
+  return proof.remove ? null : proof.reason;
+}
+
+function operationBranches(commonDir) {
+  const registry = path.join(commonDir, 'worktrees');
+  let linked;
+  try { linked = fs.readdirSync(registry, { withFileTypes: true }); } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    linked = [];
+  }
+  const dirs = [commonDir, ...linked.filter((entry) => entry.isDirectory()).map((entry) => path.join(registry, entry.name))];
+  const held = new Set();
+  for (const dir of dirs) {
+    for (const marker of ['rebase-merge/head-name', 'rebase-apply/head-name', 'BISECT_START']) {
+      let name;
+      try { name = fs.readFileSync(path.join(dir, marker), 'utf8').trimEnd(); } catch (error) {
+        if (error.code === 'ENOENT') continue;
+        throw error;
+      }
+      if (marker === 'BISECT_START' && name && !name.startsWith('refs/heads/')) name = 'refs/heads/' + name;
+      if (name.startsWith('refs/heads/')) held.add(name);
+    }
+  }
+  return held;
+}
+
+function checkedOut(root, branch) {
+  const location = out(root, ['for-each-ref', '--format=%(worktreepath)', branch.ref]);
+  if (location === null) throw new Error('Cannot verify branch checkout state.');
+  return location;
+}
+
+function prunedNames(result) {
+  return (result.stdout + '\n' + result.stderr).split(/\r?\n/).flatMap((line) => {
+    const match = /^Removing worktrees[/\\](.+?): /.exec(line);
+    return match ? [match[1]] : [];
+  });
+}
+
+function prune(root, apply, add) {
+  const args = ['worktree', 'prune', '--verbose', '--expire=now'];
+  const inspect = git(root, [...args, '--dry-run']);
+  if (inspect.status !== 0) {
+    add('prune', 'worktree registry', 'kept', 'Git could not check stale registrations');
+    return;
+  }
+  const names = prunedNames(inspect);
+  if (!names.length) return;
+  const result = apply ? git(root, args) : null;
+  const removed = new Set(result?.status === 0 ? prunedNames(result) : []);
+  for (const name of new Set([...names, ...removed])) {
+    const done = removed.has(name);
+    add('prune', name, apply ? (done ? 'removed' : 'kept') : 'wouldRemove',
+      apply && !done ? 'Git did not prune this registration' : 'stale worktree registration');
+  }
+}
+
+function orphans(root, roots, entries, add) {
+  const used = new Set(entries.map((entry) => identity(entry.path)));
+  const seen = new Set();
+  for (const folder of roots) {
+    const dir = path.resolve(root, folder);
+    try {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const candidate = path.join(dir, entry.name);
+        const key = identity(candidate);
+        if (!entry.isDirectory() || used.has(key) || seen.has(key)) continue;
+        seen.add(key);
+        add('orphan', candidate, 'reportOnly', 'not registered to this repository');
+      }
+    } catch (_) { add('orphan scan', dir, 'reportOnly', 'cannot list directory'); }
+  }
+}
+
+function originPushMatches(root) {
+  const fetch = out(root, ['remote', 'get-url', 'origin']);
+  const push = out(root, ['remote', 'get-url', '--push', '--all', 'origin']);
+  return fetch && fetch === push;
+}
+
+function deleteLocal(root, commonDir, branch, proof, baseRef, base) {
+  if (checkedOut(root, branch) || operationBranches(commonDir).has(branch.ref)) return 'checked out';
+  if (commit(root, baseRef) !== base || out(root, ['symbolic-ref', '-q', branch.ref])) return 'branch or base changed';
+  if (commit(root, branch.ref) !== branch.sha) return 'branch tip changed';
+  const args = proof.ancestry ? ['branch', '-d', '--', branch.name] :
+    ['update-ref', '--no-deref', '-d', branch.ref, branch.sha];
+  const result = git(root, args);
+  if (result.status === 0) return null;
+  return commit(root, branch.ref) !== branch.sha ? 'branch tip changed' : 'Git refused deletion';
+}
+
+function sweep(repo, cwd, flags, add) {
+  const { root, commonDir, entries } = repo;
+  if (git(root, ['fetch', '--no-recurse-submodules', '--prune', 'origin']).status !== 0) {
+    add('fetch', 'origin', 'reportOnly', 'fetch failed. No deletions attempted');
+    return 4;
+  }
+  const { cfg, forge: context } = loadConfig(repo);
+  const baseRef = 'refs/remotes/origin/' + cfg.baseBranch;
+  const base = commit(root, baseRef);
+  if (!base) throw new Error('Cannot verify the fetched origin base branch.');
+  const local = branches(root, 'refs/heads/');
+  const remote = branches(root, 'refs/remotes/origin/');
+  const now = Date.now();
+  const forge = inspectForge(context, cfg.baseBranch, now - (flags.days ?? cfg.stalePrDays) * 86_400_000);
+  if (forge.error || forge.skipped) add('forge', context.name, 'reportOnly', forge.error || forge.skipped);
+  const protectedNames = new Set(cfg.protectedBranches);
+  const evidence = (name, sha) => mergeEvidence(root, base, forge, name, sha);
+  const wouldRemove = new Set();
+  const mutation = flags.apply ? 'removed' : 'wouldRemove';
+
+  for (const entry of entries) {
+    const assess = (item) => assessWorktree(item, root, cwd, protectedNames, (flags.hours ?? cfg.staleHours) * 3_600_000, now, evidence);
+    let keep = assess(entry);
+    if (!keep && flags.apply) {
+      const live = worktrees(root).find((item) => identity(item.path) === identity(entry.path));
+      if (!live || live.head !== entry.head || live.branch !== entry.branch || commit(root, baseRef) !== base) {
+        keep = 'worktree or base changed';
+      } else {
+        keep = assess(live);
+        if (!keep && git(root, ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', live.path]).status !== 0) {
+          keep = 'Git refused removal';
+        }
+      }
+    }
+    if (!keep && !flags.apply) wouldRemove.add(identity(entry.path));
+    add('worktree', entry.path, keep ? 'kept' : mutation, keep || evidence(entry.branch, entry.head).reason);
+  }
+
+  const held = operationBranches(commonDir);
+  for (const branch of local) {
+    let keep = protectedNames.has(branch.name) ? 'protected branch' : null;
+    if (!keep) {
+      const location = checkedOut(root, branch);
+      if (location && !wouldRemove.has(identity(location))) keep = contains(location, cwd) ? 'current branch' : 'checked out';
+      else if (held.has(branch.ref)) keep = 'checked out';
+    }
+    const proof = keep ? null : evidence(branch.name, branch.sha);
+    if (proof && !proof.remove) keep = proof.reason;
+    if (!keep && flags.apply) keep = deleteLocal(root, commonDir, branch, proof, baseRef, base);
+    add('local branch', branch.name, keep ? 'kept' : mutation, keep || proof.reason);
+  }
+
+  const removeRemote = flags.remote || cfg.remoteBranches === 'delete';
+  for (const branch of remote) {
+    if (protectedNames.has(branch.name)) {
+      add('remote branch', branch.name, 'kept', 'protected branch');
+      continue;
+    }
+    const proof = evidence(branch.name, branch.sha);
+    if (!proof.remove) continue;
+    if (!removeRemote) add('remote branch', branch.name, 'reportOnly', proof.reason);
+    else if (!flags.apply) add('remote branch', branch.name, 'wouldRemove', proof.reason);
+    else if (!originPushMatches(root) || commit(root, baseRef) !== base) {
+      add('remote branch', branch.name, 'kept', 'origin push target or base cannot be verified');
+    } else {
+      const ref = 'refs/heads/' + branch.name;
+      const push = git(root, ['push', '--no-follow-tags', '--recurse-submodules=no', '--no-mirror',
+        '--force-with-lease=' + ref + ':' + branch.sha, 'origin', ':' + ref]);
+      add('remote branch', branch.name, push.status === 0 ? 'removed' : 'kept',
+        push.status === 0 ? proof.reason : 'Git refused leased deletion');
+    }
+  }
+
+  prune(root, flags.apply, add);
+  orphans(root, cfg.worktreeRoots, worktrees(root), add);
+  for (const pr of forge.open || []) {
+    add(context.name === 'gitlab' ? 'MR' : 'PR', '#' + pr.number, 'reportOnly',
+      'stale, ' + (pr.draft ? 'draft' : 'ready') + ', conflicts ' +
+      (pr.conflicts === null ? 'unknown' : pr.conflicts ? 'yes' : 'no'), pr);
+  }
+  reportDrift(root, cfg, base, add);
+  return forge.error ? 4 : 0;
+}
+
+function main(argv, cwd = process.cwd()) {
+  const items = [];
+  const add = (kind, name, action, reason, details = {}) => items.push({ kind, name, action, reason, ...details });
+  let flags = { json: argv.includes('--json'), apply: argv.includes('--apply') };
+  let release;
+  let status;
+  try {
+    flags = options(argv);
+    const repo = repository(cwd);
+    release = acquireLock(repo.commonDir);
+    if (release) status = sweep(repo, cwd, flags, add);
+    else {
+      add('sweep', 'lock', 'reportOnly', 'busy');
+      status = 3;
+    }
+  } catch (error) {
+    add('sweep', 'error', 'reportOnly', error.code ? 'Cannot access repository state.' : error.message);
+    status = 2;
+  } finally { if (release) release(); }
+  return report(flags, status, items);
+}
+
+module.exports = { main };
+if (require.main === module) process.exitCode = main(process.argv.slice(2));

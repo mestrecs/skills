@@ -2,7 +2,7 @@
 
 **Run many AI coding chats in parallel on the same repo without one breaking another: each gets its own worktree, then a pull request (merge request on GitLab), tests, cross-model review and merge, end to end.**
 
-Four skills for running several AI coding chats on one repo — deliver changes in parallel, and choose per chat which model helps and which reviews (Claude Code, Codex, Gemini).
+Five skills for running several AI coding chats on one repo. Deliver changes in parallel, choose which model helps and reviews each chat, and sweep the leftovers when the work is done.
 
 [![GitHub stars](https://img.shields.io/github/stars/mestrecs/skills?style=social)](https://github.com/mestrecs/skills/stargazers)
 [![skills.sh](https://skills.sh/b/mestrecs/skills)](https://skills.sh/mestrecs/skills)
@@ -97,12 +97,40 @@ flowchart TD
     end
 ```
 
+### Keep the repo clean
+
+| Skill | Use when | What you get |
+| --- | --- | --- |
+| [`stale-worktree-branch-pr-cleanup`](skills/stale-worktree-branch-pr-cleanup/SKILL.md) | Merged branches and worktrees are piling up, or you want a janitor pass after parallel chats | A whole-repo preview, an apply mode for safe removals, and a report on orphan folders, old PRs/MRs, lagging submodule pointers and deploy drift. |
+
+```mermaid
+flowchart TD
+    F[Fetch and prune origin] --> S{Fetch succeeded?}
+    S -- no --> E[Report failure and stop]
+    S -- yes --> W[Linked worktrees and local branches]
+    S -- yes --> R[Remote branches]
+    S -- yes --> P[Stale worktree registrations]
+    S -- yes --> O[Orphan folders, old PRs or MRs,<br/>submodule and deploy drift]
+    W --> K[Keep active, protected or unmerged work.<br/>Preview or remove eligible worktrees and branches.]
+    R --> L[Report merged branches.<br/>If enabled, preview or delete with an exact SHA lease.]
+    P --> G[Preview Git prune.<br/>Prune on apply.]
+    K --> Z[Report totals and reasons]
+    L --> Z
+    G --> Z
+    O -- report only --> Z
+```
+
+![Terminal replay of a dry run previewing a merged worktree and branch, keeping a dirty worktree, and listing an old PR. Apply removes the two merged items.](assets/demo-stale-cleanup.svg)
+
+*Cleanup replay with two merged items removed on apply, a dirty worktree kept, and an old PR reported for follow-up.*
+
 ### How they fit together
 
 - [`parallel-worktree-pr-merge-end-to-end`](skills/parallel-worktree-pr-merge-end-to-end/SKILL.md) runs every configured test command, reports all failures together, and records stage timings. After two BLOCKs it requires the blocking work to be separated before another review.
 - [`codex-gemini-subagents-for-claude-code`](skills/codex-gemini-subagents-for-claude-code/SKILL.md) routes helpers per chat, ends coding requests with a five-case failure checklist, and keeps temporary files outside the worktree.
 - [`cross-model-code-review-codex-gemini-claude`](skills/cross-model-code-review-codex-gemini-claude/SKILL.md) checks all five failure cases in the first pass. Follow-ups reconcile prior findings, focus on the fix diff, and record unproven new out-of-diff findings as `P2-NEW`. A third review after two BLOCKs needs a verified separation.
 - [`claude-code-subagent-model-routing`](skills/claude-code-subagent-model-routing/SKILL.md) picks the Claude model and effort whenever a subagent runs on Claude.
+- [`stale-worktree-branch-pr-cleanup`](skills/stale-worktree-branch-pr-cleanup/SKILL.md) sweeps across the repository after delivery and can clean up repositories that use any branch naming convention.
 
 ## Install
 
@@ -120,6 +148,7 @@ One skill only, or one agent only:
 ```bash
 npx skills add mestrecs/skills --skill parallel-worktree-pr-merge-end-to-end
 npx skills add mestrecs/skills --skill codex-gemini-subagents-for-claude-code # or cross-model-code-review-codex-gemini-claude, claude-code-subagent-model-routing
+npx skills add mestrecs/skills --skill stale-worktree-branch-pr-cleanup
 npx skills add mestrecs/skills -a claude-code
 ```
 
@@ -132,6 +161,7 @@ List what is inside with `--list`, install for every project with `-g`, update l
 ```bash
 claude plugin marketplace add mestrecs/skills
 claude plugin install parallel-worktree-pr-merge-end-to-end@mestrecs-agent-skills
+# For a standalone cleanup install: claude plugin install stale-worktree-cleanup@mestrecs-agent-skills
 ```
 
 On Claude Code 2.1.292 or newer, one step also works:
@@ -199,6 +229,7 @@ On first use the skill inspects your setup, writes `.parallel-pr.json` for you t
 - **Review that was never read.** A reviewer approved its own model's blind spots, and a "small fix" after approval brought the bug back. Now critical changes get a verdict from a different model, written to a file that is valid for exactly one commit.
 - **A text rule the chat kept skipping.** A chat told to use Codex for helpers kept starting Claude subagents through gaps in a rule written in text, spending the quota meant for something else. Now a hook enforces the per-chat choice and every exception is logged.
 - **Same-model blind spots.** A review by the same model that wrote the change missed what a different model caught. Now each chat chooses its reviewer (Codex, Gemini, or a fresh Claude session) and falls back only at a verified quota ceiling.
+- **A week of parallel chats.** Dozens of merged worktrees and branches were left on disk. An old PR and a lagging submodule pointer went unnoticed until a repo-wide sweep.
 
 The rules and the reason behind each one are in [`method.md`](skills/parallel-worktree-pr-merge-end-to-end/references/method.md).
 
@@ -211,7 +242,7 @@ The rules and the reason behind each one are in [`method.md`](skills/parallel-wo
 
 - git, with a remote called `origin` (for worktree and PR workflows)
 - For PR/MR creation, merge, and `--pr` reviews, sign in with `gh auth login` on GitHub or `glab auth login --hostname <origin-host>` on GitLab. [GitHub CLI](https://cli.github.com/) · [GitLab CLI](https://gitlab.com/gitlab-org/cli)
-- [Node.js](https://nodejs.org/) 20 or newer for the scripts (no npm install; CI runs Node 20 and 22)
+- [Node.js](https://nodejs.org/) 20 or newer for the delivery and agent scripts, and 18 or newer for the standalone cleanup skill (no npm install). CI runs Node 20 and 22.
 - Claude Code (`claude`) for the subagent guard and model-routing hooks
 - At least one of [Codex CLI](https://developers.openai.com/codex/cli), [Gemini CLI](https://geminicli.com/docs/), or Antigravity CLI (`agy`) for the non-Claude helper and reviewer engines (and as optional cross-model reviewers)
 
@@ -229,7 +260,9 @@ The rules and the reason behind each one are in [`method.md`](skills/parallel-wo
 
 **Can a chat still start Claude when the guard is on?** Only with a recent ceiling proof (`CLAUDE-ONLY: ceiling`) or a configured Claude-only connector (`CLAUDE-ONLY: tool <name>` — a connector that exists only in Claude Code on this machine, found by setup, such as `my-db` or `browser`; default `[]`), and both are logged to the audit file. A hook cannot stop indirect launches such as a program that runs Claude inside it — see [`guard-hook.md`](skills/codex-gemini-subagents-for-claude-code/references/guard-hook.md).
 
-**Do I need all four skills?** No. Each skill works alone; install only what you want with `--skill <name>`.
+**Do I need all five skills?** Each skill works alone. Install the ones you want with `--skill <name>`.
+
+**What can the cleanup sweep remove?** By default it previews. With `--apply`, it removes eligible merged worktrees and local branches and prunes stale worktree registrations. Remote branch deletion also requires `--remote` or a repo setting. Orphan folders, old PRs/MRs, submodule pointers and deploy drift appear in the report for follow-up.
 
 ## Roadmap
 

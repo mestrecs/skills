@@ -34,6 +34,8 @@ Use it when two or more chats (or a chat and a human) may touch the same repo at
 | Deliver the task | `node scripts/deliver.cjs --dir <wt> --body <file> [--title "..."] [--max-wait <s>] [--separated "..."]` | see the table below |
 | Clear merged worktrees and branches | `node scripts/cleanup.cjs [--dry-run]` | 0 |
 
+For a whole-repo sweep across all branch names, use [`stale-worktree-branch-pr-cleanup`](../stale-worktree-branch-pr-cleanup/SKILL.md).
+
 ## First run: setup before any work
 
 If `.parallel-pr.json` is missing at the repo root, set up first. Question wording and the config schema are in `references/setup.md`.
