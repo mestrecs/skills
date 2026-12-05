@@ -56,10 +56,19 @@ function killTree(child) {
 }
 
 const SLOT_LOCK = 'lock';
-const STALE_LOCK_MS = 10000;
 
 function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code !== 'ESRCH';
+  }
 }
 
 // Slots are folders named after the pid of a running helper. Slots of processes that no
@@ -67,41 +76,74 @@ function sleepSync(ms) {
 function liveSlots(dir) {
   return fs.readdirSync(dir).filter((name) => {
     if (!/^[1-9]\d*$/.test(name)) return false;
-    try {
-      process.kill(Number(name), 0);
-      return true;
-    } catch (err) {
-      if (err.code !== 'ESRCH') return true;
-      try { fs.rmdirSync(path.join(dir, name)); } catch (_) {}
-      return false;
-    }
+    if (pidAlive(Number(name))) return true;
+    try { fs.rmdirSync(path.join(dir, name)); } catch (_) {}
+    return false;
   });
 }
 
-// Count and claim under one lock (creating a folder is atomic), so two helpers starting at
-// the same moment are decided one after the other: never both admitted past the limit, never
-// both refused while a slot is free. A lock left by a crashed start is ignored after 10 s.
-function reserveHelper(dir, limit, { lockWaitMs = 15000, wait = () => sleepSync(25) } = {}) {
-  fs.mkdirSync(dir, { recursive: true });
-  const lock = path.join(dir, SLOT_LOCK);
-  const deadline = Date.now() + lockWaitMs;
-  for (;;) {
-    try {
-      fs.mkdirSync(lock);
-      break;
-    } catch (err) {
-      if (err.code !== 'EEXIST') throw err;
-      let stale = false;
-      let gone = false;
-      try { stale = Date.now() - fs.statSync(lock).mtimeMs > STALE_LOCK_MS; } catch (_) { gone = true; }
-      if (stale) {
-        try { fs.rmdirSync(lock); gone = true; } catch (_) {}
-      }
-      if (gone) continue; // released or stale lock removed: try again at once
-      if (Date.now() > deadline) throw new Error('helper slot lock stayed busy for ' + lockWaitMs + ' ms');
-      wait();
+// Windows answers EPERM or EACCES while another process is deleting the same entry: that
+// start is removing it too, so the loop looks again instead of failing.
+const BUSY_REMOVE = ['ENOENT', 'EPERM', 'EACCES'];
+
+function dropLock(lock, owner) {
+  if (owner) {
+    try { fs.unlinkSync(path.join(lock, owner)); } catch (err) {
+      if (!BUSY_REMOVE.includes(err.code)) throw err;
     }
   }
+  try { fs.rmdirSync(lock); } catch (err) {
+    if (!BUSY_REMOVE.concat(['ENOTEMPTY', 'EEXIST']).includes(err.code)) throw err;
+  }
+}
+
+// The lock is a folder published by rename with its owner file already inside, so it is
+// never seen without an owner. A lock is free to take over only when its owner process is
+// dead, never because of its age: a slow but live holder keeps it. Taking over unlinks that
+// one dead owner and removes the folder only if it is empty, so it can never remove a lock
+// that another start has just published (that one holds its own owner file).
+function takeLock(dir, lockWaitMs, wait) {
+  const lock = path.join(dir, SLOT_LOCK);
+  const deadline = Date.now() + lockWaitMs;
+  const candidate = fs.mkdtempSync(lock + '-');
+  const owner = process.pid + '-' + path.basename(candidate);
+  let published = false;
+  try {
+    fs.writeFileSync(path.join(candidate, owner), '');
+    for (;;) {
+      try {
+        fs.renameSync(candidate, lock);
+        published = true;
+        return () => dropLock(lock, owner);
+      } catch (err) {
+        // Windows reports a taken name as EPERM or EACCES.
+        if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(err.code)) throw err;
+      }
+      let current;
+      try { [current] = fs.readdirSync(lock); } catch (err) {
+        if (err.code !== 'ENOENT') throw err;
+      }
+      const holder = current === undefined ? null : Number(String(current).split('-')[0]);
+      if (holder !== null && pidAlive(holder)) {
+        if (Date.now() > deadline) throw new Error('helper slot lock stayed busy for ' + lockWaitMs + ' ms');
+        wait();
+        continue;
+      }
+      dropLock(lock, current); // dead owner, or a release half done
+      if (Date.now() > deadline) throw new Error('helper slot lock could not be taken within ' + lockWaitMs + ' ms');
+      if (fs.existsSync(lock)) wait(); // another start is removing or has just taken it
+    }
+  } finally {
+    if (!published) dropLock(candidate, owner);
+  }
+}
+
+// Count and claim under one lock, so two helpers starting at the same moment are decided
+// one after the other: never both admitted past the limit, never both refused while a slot
+// is free. A refusal leaves no slot behind.
+function reserveHelper(dir, limit, { lockWaitMs = 15000, wait = () => sleepSync(25) } = {}) {
+  fs.mkdirSync(dir, { recursive: true });
+  const unlock = takeLock(dir, lockWaitMs, wait);
   try {
     const self = String(process.pid);
     const others = liveSlots(dir).filter((name) => name !== self);
@@ -110,7 +152,7 @@ function reserveHelper(dir, limit, { lockWaitMs = 15000, wait = () => sleepSync(
     fs.mkdirSync(slot, { recursive: true });
     return () => { try { fs.rmdirSync(slot); } catch (_) {} };
   } finally {
-    try { fs.rmdirSync(lock); } catch (_) {}
+    unlock();
   }
 }
 
