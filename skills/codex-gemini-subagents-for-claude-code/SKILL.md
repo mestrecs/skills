@@ -30,6 +30,10 @@ On first use or when the user asks to reconfigure, run the setup interview and r
 2. Ask Round 1 and Round 2 questions (engines, default per role, opt-in vs all-chats default, fallback chain, quota ceilings and watchdog behavior, ceiling marker validity, models/effort, concurrency, shared-account share %, allowed Claude-only named agents, Claude-only connector exceptions from `connectors.claudeOnly`, audit log path).
 3. Write `~/.engine-switch/config.json` (verified against `scripts/config.cjs`), show a one-screen summary, print the `settings.json` hook snippet (`matcher: "Agent|Task|Workflow|Bash|PowerShell|Monitor"`), and verify `scripts/hooks/engine-guard.cjs` runs cleanly against a sample input.
 
+Optional Codex account rotation uses `codex.accounts` in the user config. Sign in to each separate Codex home yourself using the commands in `references/setup.md`. The skill never signs in or handles credentials.
+
+Use only accounts you are allowed to use, and follow your provider's terms of use. Rotation spreads work across your own seats; it is not a way around a provider's limits on a single account.
+
 ## Per-chat engine switch
 
 When the user says:
@@ -87,6 +91,8 @@ How to find `<session-id>`: check the `session_id` passed to hooks, the current 
 2. The CLI fails with a rate-limit/quota error matching `/rate.?limit|quota|429|usage limit/i`.
 
 When that happens, the runner writes `~/.engine-switch/ceilings/<engine>.json` (valid for 30 minutes by default) and exits with **code 3**. Check quota beforehand with `--quota-only`.
+
+For Codex with account rotation enabled, each attempt uses its own quota file and ceiling marker. The runner retries on the next eligible account in the same worktree, where any edits from the previous attempt remain. It writes the engine-level marker and exits 3 only when every configured account is at ceiling.
 
 **Fallback chain:**
 - Chat on `codex` (default fallback `["codex", "claude"]`): Codex exit 3 -> Claude helper is allowed with `CLAUDE-ONLY: ceiling`.

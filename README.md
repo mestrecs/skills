@@ -55,6 +55,13 @@ flowchart LR
 | [`cross-model-code-review-codex-gemini-claude`](skills/cross-model-code-review-codex-gemini-claude/SKILL.md) | You want PRs or branch diffs reviewed by a different model (Codex, Gemini/agy, or fresh Claude) per chat without wasting quota or falling back on slowness | Per-chat reviewer choice, fallback only when missing, logged out, or at quota limit, concurrency caps, safe fix commits, and single-commit verdicts. |
 | [`claude-code-subagent-model-routing`](skills/claude-code-subagent-model-routing/SKILL.md) | Your Claude Code subagents run on Claude and you want hook-enforced Haiku/Sonnet/Opus cost routing instead of rules the chat forgets | A hook that routes search tasks to Haiku, reserves Sonnet/Opus for judgment, stops retry loops after three failures, and offers a lean helper. |
 
+#### Switch per chat
+
+- Helpers — `"use codex helpers"`, `"use gemini helpers"`, or `"use claude helpers"`. Choosing Claude restores normal Claude subagents, and the guard lets them through.
+- Reviewers — `"use codex reviewer"`, `"use gemini reviewer"`, or `"use claude reviewer"`.
+
+Each choice applies to the current chat and stays in effect until you switch again.
+
 ![Guard hook replay: a chat set to Codex tries to start a Claude subagent, is denied, hits Codex quota ceiling exit 3, then retries with CLAUDE-ONLY: ceiling and logs the exception](assets/demo-engine-guard.svg)
 
 *Guard and fallback replay: a chat set to Codex blocks a Claude subagent, hits the Codex quota ceiling, then falls back with a verified marker and audit entry.*

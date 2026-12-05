@@ -4,10 +4,12 @@
 // {"windowPct": <0-100>, "weekPct": <0-100>, "at": <ms epoch>} (ignored if > 15 min old).
 const fs = require('fs');
 const path = require('path');
+const { randomUUID } = require('crypto');
 const { engineHome, resolveAuditLogPath } = require('./config.cjs');
 
 const QUOTA_MAX_AGE_MS = 15 * 60 * 1000;
 const CEILING_VALID_MS = 30 * 60 * 1000;
+const CODEX_ACCOUNTS_EXHAUSTED = 'all configured codex accounts are at their quota ceiling';
 // Match provider failure language, not a bare "quota" or an arbitrary number.
 const QUOTA_ERROR_RE = /\b(?:insufficient_quota|resource_exhausted|rate_limit_exceeded|usage_limit_reached|too many requests|(?:rate[ -]?limit|quota|usage limit|capacity) (?:has been |is )?(?:reached|exceeded|exhausted)|(?:hit|exceeded|reached) (?:your |the |a )?(?:usage limit|rate limit|quota)|(?:http(?: error)?|status(?: code)?|error code)\s*[:=]?\s*429)\b/i;
 
@@ -29,6 +31,7 @@ function quotaFilePath(engine, home) {
 }
 
 function markCeiling(engine, reason, home) {
+  let staged;
   try {
     const file = ceilingFilePath(engine, home);
     if (!file) return false;
@@ -38,10 +41,17 @@ function markCeiling(engine, reason, home) {
       at: Date.now(),
       reason: String(reason || ''),
     };
-    fs.writeFileSync(file, JSON.stringify(data), 'utf8');
+    // Publish complete markers so concurrent runners and the guard only read committed data.
+    staged = file + '.' + randomUUID() + '.tmp';
+    fs.writeFileSync(staged, JSON.stringify(data), { encoding: 'utf8', flag: 'wx' });
+    fs.renameSync(staged, file);
     return true;
   } catch (_) {
     return false;
+  } finally {
+    if (staged) {
+      try { fs.unlinkSync(staged); } catch (_) {}
+    }
   }
 }
 
@@ -109,6 +119,24 @@ function checkQuota(quota, switchOn, engineCfg) {
   return null;
 }
 
+function codexQuotaKey(account) {
+  return account ? 'codex-' + account.name : 'codex';
+}
+
+function codexAccountAtCeiling(account, cfg, now = Date.now()) {
+  const key = codexQuotaKey(account);
+  return recentCeiling(key, undefined, now, cfg.switchOn.ceilingValidMinutes * 60_000) ||
+    Boolean(checkQuota(readQuotaFile(key, undefined, now), cfg.switchOn, cfg.codex));
+}
+
+function recordCodexExhaustion(cfg) {
+  const now = Date.now();
+  if (!cfg.codex.accounts.every((account) => codexAccountAtCeiling(account, cfg, now))) {
+    return 'a codex account became available during rotation; retry the task';
+  }
+  return markCeiling('codex', CODEX_ACCOUNTS_EXHAUSTED) ? null : 'could not write quota ceiling marker';
+}
+
 // PURE.
 function looksLikeQuotaError(text) {
   return QUOTA_ERROR_RE.test(String(text || ''));
@@ -128,6 +156,7 @@ function appendAuditLog(entry, home, auditLogPath) {
 module.exports = {
   QUOTA_MAX_AGE_MS,
   CEILING_VALID_MS,
+  CODEX_ACCOUNTS_EXHAUSTED,
   QUOTA_ERROR_RE,
   ceilingFilePath,
   quotaFilePath,
@@ -136,6 +165,9 @@ module.exports = {
   recentCeiling,
   readQuotaFile,
   checkQuota,
+  codexQuotaKey,
+  codexAccountAtCeiling,
+  recordCodexExhaustion,
   looksLikeQuotaError,
   appendAuditLog,
 };

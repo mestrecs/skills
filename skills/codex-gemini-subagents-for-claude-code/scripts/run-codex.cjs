@@ -9,8 +9,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnCli, killTree, reserveHelper } = require('./cli-process.cjs');
-const { engineHome, loadConfig } = require('./config.cjs');
-const { readQuotaFile, checkQuota, markCeiling, looksLikeQuotaError } = require('./ceiling.cjs');
+const { engineHome, loadConfig, codexAccountEnv } = require('./config.cjs');
+const {
+  readQuotaFile, checkQuota, markCeiling, looksLikeQuotaError, codexQuotaKey,
+  codexAccountAtCeiling, recordCodexExhaustion, CODEX_ACCOUNTS_EXHAUSTED,
+} = require('./ceiling.cjs');
 
 const WATCHDOG_INTERVAL_MS = 60 * 1000;
 const HARD_LIMIT_MS = 60 * 60 * 1000;
@@ -63,35 +66,48 @@ function detectGitCommonDir(dir) {
   }
 }
 
-function checkCodexCeiling(cfg) {
-  const quota = readQuotaFile('codex');
+function checkCodexCeiling(cfg, account) {
+  const quota = readQuotaFile(codexQuotaKey(account));
   const reason = checkQuota(quota, cfg.switchOn, cfg.codex);
   return { quota, reason };
 }
 
-function main() {
+function report(result, code) {
+  console.log(JSON.stringify({ engine: 'codex', ...result }));
+  return code;
+}
+
+function reportCeiling(result, error) {
+  if (error) {
+    console.error(error);
+    return 1;
+  }
+  return report({ ok: false, atCeiling: true, ...result }, 3);
+}
+
+async function main() {
   const parsed = parseArgs(process.argv.slice(2));
   const dirArg = parsed.positional[0];
   const cfg = loadConfig(dirArg ? path.resolve(dirArg) : process.cwd());
+  const accounts = cfg.codex.accounts || [];
+  const initial = accounts.length ? null : checkCodexCeiling(cfg);
 
-  const initial = checkCodexCeiling(cfg);
   if (parsed.quotaOnly) {
-    if (initial.reason) {
-      if (!markCeiling('codex', initial.reason)) {
-        console.error('could not write quota ceiling marker');
-        process.exitCode = 1;
-        return;
-      }
-      console.log(JSON.stringify({ ok: false, atCeiling: true, engine: 'codex', reason: initial.reason, quota: initial.quota }));
-      process.exitCode = 3;      return;
+    if (accounts.length) {
+      const account = accounts.find((entry) => !codexAccountAtCeiling(entry, cfg));
+      if (!account) return reportCeiling({ reason: CODEX_ACCOUNTS_EXHAUSTED }, recordCodexExhaustion(cfg));
+      return report({ ok: true, atCeiling: false, account: account.name, quota: checkCodexCeiling(cfg, account).quota }, 0);
     }
-    console.log(JSON.stringify({ ok: true, atCeiling: false, engine: 'codex', quota: initial.quota }));
-    process.exitCode = 0;    return;
+    if (initial.reason) {
+      const marked = markCeiling('codex', initial.reason);
+      return reportCeiling(initial, marked ? null : 'could not write quota ceiling marker');
+    }
+    return report({ ok: true, atCeiling: false, quota: initial.quota }, 0);
   }
 
   if (parsed.positional.length < 3) {
     console.error('usage: run-codex.cjs <dir> <request.md> <answer.txt> [--deliver] [--model <m>] [--effort <e>]');
-    process.exitCode = 2;    return;
+    return 2;
   }
 
   const dir = path.resolve(parsed.positional[0]);
@@ -100,46 +116,68 @@ function main() {
 
   if (!fs.existsSync(dir) || !fs.existsSync(requestFile)) {
     console.error('directory or request file not found');
-    process.exitCode = 2;    return;
+    return 2;
   }
 
-  if (initial.reason) {
-    if (!markCeiling('codex', initial.reason)) {
-      console.error('could not write quota ceiling marker');
-      process.exitCode = 1;
-      return;
-    }
-    console.log(JSON.stringify({ ok: false, atCeiling: true, engine: 'codex', reason: initial.reason }));
-    process.exitCode = 3;    return;
+  if (initial?.reason) {
+    const marked = markCeiling('codex', initial.reason);
+    return reportCeiling({ reason: initial.reason }, marked ? null : 'could not write quota ceiling marker');
   }
 
-  const prompt = buildHelperPrompt(fs.readFileSync(requestFile, 'utf8'), dir);
+  const request = fs.readFileSync(requestFile, 'utf8');
+  const resume = accounts.length
+    ? '\n\nCheck for work already completed in this folder and verify delivery steps before repeating them.'
+    : '';
+  const prompt = buildHelperPrompt(request + resume, dir);
   const gitInfo = detectGitCommonDir(dir);
   const model = parsed.model || (cfg.codex && cfg.codex.model) || '<latest>';
   const effort = parsed.effort || (cfg.codex && cfg.codex.effort) || 'medium';
-  const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'es-codex-'));
-  const stageAnswer = path.join(stageDir, 'answer.txt');
-  const cleanup = () => { try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch (_) {} };
-  const args = buildCodexArgs({
-    dir,
-    answerFile: stageAnswer,
-    deliver: parsed.deliver,
-    model,
-    effort,
-    isRepo: gitInfo.isRepo,
-    gitCommonDir: gitInfo.gitCommonDir,
-  });
-
-  const startedAt = Date.now();
-  let child;
+  let release;
   try {
-    process.once('exit', reserveHelper(path.join(engineHome(), 'helper-slots', 'codex'), cfg.codex.maxConcurrent));
-    process.once('exit', cleanup);
-    child = spawnCli(process.env.ENGINE_SWITCH_BIN_CODEX || 'codex', args, { cwd: dir });
-  } catch (err) {
-    cleanup();
-    throw err;
+    for (const account of accounts.length ? accounts : [null]) {
+      if (account && codexAccountAtCeiling(account, cfg)) continue;
+      release ||= reserveHelper(path.join(engineHome(), 'helper-slots', 'codex'), cfg.codex.maxConcurrent);
+      if (account) console.error('[codex] trying account ' + account.name);
+      const { answer, ceilingReason, ...result } = await runAttempt(cfg, account, {
+        dir, prompt, deliver: parsed.deliver, model, effort, ...gitInfo,
+      });
+      if (account) result.account = account.name;
+      if (ceilingReason) {
+        if (!markCeiling(codexQuotaKey(account), ceilingReason)) {
+          console.error('could not write quota ceiling marker');
+          return 1;
+        }
+        if (!account) return reportCeiling(result);
+        continue;
+      }
+      if (result.ok) {
+        fs.mkdirSync(path.dirname(answerFile), { recursive: true });
+        fs.writeFileSync(answerFile, answer, 'utf8');
+      }
+      return report(result, result.ok ? 0 : 1);
+    }
+    return reportCeiling({ reason: CODEX_ACCOUNTS_EXHAUSTED }, recordCodexExhaustion(cfg));
+  } finally {
+    release?.();
   }
+}
+
+async function runAttempt(cfg, account, opts) {
+  const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'es-codex-'));
+  const answerFile = path.join(stageDir, 'answer.txt');
+  const startedAt = Date.now();
+  try {
+    const child = spawnCli(process.env.ENGINE_SWITCH_BIN_CODEX || 'codex', buildCodexArgs({ ...opts, answerFile }), {
+      cwd: opts.dir,
+      env: account ? codexAccountEnv(process.env, account) : undefined,
+    });
+    return await waitForAttempt(child, cfg, account, opts.prompt, answerFile, startedAt);
+  } finally {
+    try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch (_) {}
+  }
+}
+
+function waitForAttempt(child, cfg, account, prompt, answerFile, startedAt) {
   let stderr = '';
   child.stdout.resume();
   child.stderr.setEncoding('utf8');
@@ -154,7 +192,7 @@ function main() {
 
   const watchdog = setInterval(() => {
     if (cfg.switchOn && cfg.switchOn.stopMidRun === false) return;
-    const nowCheck = checkCodexCeiling(cfg);
+    const nowCheck = checkCodexCeiling(cfg, account);
     if (nowCheck.reason && !stoppedReason) {
       stoppedReason = 'MID-RUN CEILING: ' + nowCheck.reason;
       stoppedKind = 'ceiling';
@@ -170,53 +208,35 @@ function main() {
     }
   }, timeoutMs);
 
-  child.on('error', (err) => {
-    clearInterval(watchdog);
-    clearTimeout(hardTimer);
-    console.log(JSON.stringify({ ok: false, engine: 'codex', reason: String(err.message || err) }));
-    process.exitCode = 1;    return;
-  });
-
-  child.on('close', (status) => {
-    clearInterval(watchdog);
-    clearTimeout(hardTimer);
-    const seconds = Math.round((Date.now() - startedAt) / 1000);
-    let answer = '';
-    try { answer = fs.readFileSync(stageAnswer, 'utf8'); } catch (_) {}
-
-    if (stoppedKind === 'ceiling') {
-      if (!markCeiling('codex', stoppedReason)) {
-        console.error('could not write quota ceiling marker');
-        process.exitCode = 1;
+  return new Promise((resolve) => {
+    let spawnError;
+    child.once('error', (err) => { spawnError = err; });
+    child.once('close', (status) => {
+      clearInterval(watchdog);
+      clearTimeout(hardTimer);
+      if (spawnError) {
+        resolve({ ok: false, reason: String(spawnError.message || spawnError) });
         return;
       }
-      console.log(JSON.stringify({ ok: false, atCeiling: true, stoppedMidRun: true, engine: 'codex', seconds, reason: stoppedReason }));
-      process.exitCode = 3;      return;
-    }
-    if (stoppedKind === 'timeout') {
-      console.log(JSON.stringify({ ok: false, timedOut: true, engine: 'codex', seconds, reason: stoppedReason }));
-      process.exitCode = 1;      return;
-    }
-
-    const quotaErr = (status !== 0 || !answer.trim()) && looksLikeQuotaError(stderr);
-    if (quotaErr) {
-      if (!markCeiling('codex', 'quota or rate-limit error in codex output')) {
-        console.error('could not write quota ceiling marker');
-        process.exitCode = 1;
+      const seconds = Math.round((Date.now() - startedAt) / 1000);
+      if (stoppedKind === 'ceiling') {
+        resolve({ stoppedMidRun: true, seconds, reason: stoppedReason, ceilingReason: stoppedReason });
         return;
       }
-      console.log(JSON.stringify({ ok: false, atCeiling: true, quotaError: true, engine: 'codex', exitCode: status, seconds }));
-      process.exitCode = 3;      return;
-    }
+      if (stoppedKind === 'timeout') {
+        resolve({ ok: false, timedOut: true, seconds, reason: stoppedReason });
+        return;
+      }
 
-    const ok = status === 0 && Boolean(answer.trim());
-    if (ok) {
-      fs.mkdirSync(path.dirname(answerFile), { recursive: true });
-      fs.writeFileSync(answerFile, answer, 'utf8');
-    }
-
-    console.log(JSON.stringify({ ok, engine: 'codex', exitCode: status, seconds }));
-    process.exitCode = ok ? 0 : 1;
+      let answer = '';
+      try { answer = fs.readFileSync(answerFile, 'utf8'); } catch (_) {}
+      const exitCode = status;
+      if ((status !== 0 || !answer.trim()) && looksLikeQuotaError(stderr)) {
+        resolve({ quotaError: true, exitCode, seconds, ceilingReason: 'quota or rate-limit error in codex output' });
+        return;
+      }
+      resolve({ ok: status === 0 && Boolean(answer.trim()), answer, exitCode, seconds });
+    });
   });
 }
 
@@ -230,10 +250,10 @@ module.exports = {
 };
 
 if (require.main === module) {
-  try {
-    main();
-  } catch (err) {
-    console.error(err.message);
-    process.exitCode = 1;
-  }
+  main()
+    .then((code) => { process.exitCode = code; })
+    .catch((err) => {
+      console.error(err.message);
+      process.exitCode = 1;
+    });
 }

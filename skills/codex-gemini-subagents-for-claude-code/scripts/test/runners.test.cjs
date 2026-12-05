@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const codexRunner = require('../run-codex.cjs');
 const geminiRunner = require('../run-gemini.cjs');
+const { ceilingFilePath, markCeiling, readCeiling } = require('../ceiling.cjs');
 
 const CODEX_SCRIPT = path.resolve(__dirname, '..', 'run-codex.cjs');
 const GEMINI_SCRIPT = path.resolve(__dirname, '..', 'run-gemini.cjs');
@@ -174,6 +175,125 @@ if (mode === 'sleep') {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+function setupCodexAccounts(t) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'es-helper-accounts-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const home = path.join(tmp, 'state');
+  const work = path.join(tmp, 'work');
+  const request = path.join(tmp, 'request.md');
+  const answer = path.join(tmp, 'answer.txt');
+  const fakeBin = path.join(tmp, 'fake-codex.cjs');
+  const attemptsFile = path.join(tmp, 'attempts.jsonl');
+  const inherited = path.join(tmp, 'inherited-seat');
+  fs.mkdirSync(home);
+  fs.mkdirSync(work);
+  fs.writeFileSync(request, 'Check the helper task');
+  fs.writeFileSync(fakeBin, `'use strict';
+const fs = require('fs');
+const path = require('path');
+const args = process.argv.slice(2);
+const name = path.basename(process.env.CODEX_HOME || 'unset');
+const prompt = fs.readFileSync(0, 'utf8');
+fs.appendFileSync(process.env.TEST_ATTEMPTS, JSON.stringify({ name, prompt }) + '\\n');
+const output = args[args.indexOf('-o') + 1];
+if (name === 'quota') {
+  fs.writeFileSync(output, 'incomplete answer');
+  console.error('rate limit exceeded');
+  process.exit(1);
+}
+if (name === 'non-quota') process.exit(2);
+if (name !== 'no-answer') fs.writeFileSync(output, 'Done');
+`);
+  return {
+    home,
+    answer,
+    config(names) {
+      const accounts = names?.map((name) => ({ name, home: path.join(tmp, name) }));
+      fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ codex: { accounts }, switchOn: { ceilingValidMinutes: 1 } }));
+    },
+    run(...args) {
+      return cp.spawnSync(process.execPath, [CODEX_SCRIPT, work, request, answer, ...args], {
+        env: {
+          ...process.env, CODEX_HOME: inherited, ENGINE_SWITCH_HOME: home,
+          ENGINE_SWITCH_BIN_CODEX: fakeBin, TEST_ATTEMPTS: attemptsFile,
+        },
+        encoding: 'utf8',
+      });
+    },
+    attempts() {
+      if (!fs.existsSync(attemptsFile)) return [];
+      return fs.readFileSync(attemptsFile, 'utf8').trim().split('\n').map(JSON.parse);
+    },
+  };
+}
+
+test('run-codex inherits CODEX_HOME when accounts are absent or empty', (t) => {
+  const fixture = setupCodexAccounts(t);
+  for (const names of [undefined, []]) {
+    fixture.config(names);
+    const result = fixture.run();
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.strictEqual(JSON.parse(result.stdout).account, undefined);
+  }
+  assert.deepStrictEqual(fixture.attempts().map(({ name }) => name), ['inherited-seat', 'inherited-seat']);
+});
+
+test('run-codex skips marked and over-quota accounts and retries the same prompt in order', (t) => {
+  const fixture = setupCodexAccounts(t);
+  fixture.config(['marked', 'over', 'quota', 'next']);
+  const { home } = fixture;
+  assert.ok(markCeiling('codex-marked', 'quota', home));
+  fs.writeFileSync(path.join(home, 'quota-codex-over.json'), JSON.stringify({ weekPct: 85, at: Date.now() }));
+  fs.writeFileSync(path.join(home, 'quota-codex.json'), JSON.stringify({ weekPct: 99, at: Date.now() }));
+  fs.writeFileSync(ceilingFilePath('codex-quota', home), JSON.stringify({
+    engine: 'codex-quota', reason: 'expired', at: Date.now() - 120_000,
+  }));
+
+  const preflight = fixture.run('--quota-only');
+  assert.strictEqual(preflight.status, 0, preflight.stderr);
+  assert.strictEqual(JSON.parse(preflight.stdout).account, 'quota');
+  assert.deepStrictEqual(fixture.attempts(), []);
+
+  const result = fixture.run();
+  assert.strictEqual(result.status, 0, result.stderr);
+  assert.strictEqual(JSON.parse(result.stdout).account, 'next');
+  assert.match(result.stderr, /trying account quota/);
+  assert.ok(!result.stdout.includes(path.dirname(home)) && !result.stderr.includes(path.dirname(home)));
+  const attempts = fixture.attempts();
+  assert.deepStrictEqual(attempts.map(({ name }) => name), ['quota', 'next']);
+  assert.strictEqual(attempts[0].prompt, attempts[1].prompt);
+  assert.match(readCeiling('codex-quota', home).reason, /quota or rate-limit/);
+  assert.strictEqual(readCeiling('codex', home), null);
+  assert.strictEqual(fs.readFileSync(fixture.answer, 'utf8'), 'Done');
+});
+
+test('run-codex reports the engine ceiling only after exhausting configured accounts', (t) => {
+  const fixture = setupCodexAccounts(t);
+  fixture.config(['marked', 'quota']);
+  const { home } = fixture;
+  assert.ok(markCeiling('codex-marked', 'quota', home));
+  const result = fixture.run();
+  assert.strictEqual(result.status, 3, result.stderr);
+  assert.strictEqual(JSON.parse(result.stdout).atCeiling, true);
+  assert.ok(readCeiling('codex-quota', home));
+  assert.ok(readCeiling('codex', home));
+  assert.strictEqual(fixture.run('--quota-only').status, 3);
+  assert.strictEqual(fixture.run().status, 3);
+  assert.deepStrictEqual(fixture.attempts().map(({ name }) => name), ['quota']);
+  assert.ok(!fs.existsSync(fixture.answer));
+});
+
+test('run-codex stops on a non-quota failure and discards partial answers from quota retries', (t) => {
+  const fixture = setupCodexAccounts(t);
+  fixture.config(['quota', 'no-answer', 'next']);
+  assert.strictEqual(fixture.run().status, 1);
+  fixture.config(['non-quota', 'next']);
+  assert.strictEqual(fixture.run().status, 1);
+  assert.deepStrictEqual(fixture.attempts().map(({ name }) => name), ['quota', 'no-answer', 'non-quota']);
+  assert.strictEqual(readCeiling('codex', fixture.home), null);
+  assert.ok(!fs.existsSync(fixture.answer));
 });
 
 test('run-gemini: agy request file, sandbox vs --deliver, and ceiling exit 3', () => {

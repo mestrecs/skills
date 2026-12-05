@@ -61,6 +61,12 @@ Always show the default value that will be used if the user skips a question, an
   - Effort: `medium` (Recommended — balances depth and quota cost), `low`, or `high`.
   - Max concurrent helpers (`codex.maxConcurrent`): `2` (Recommended) or `1`.
   - Shared account (`sharedAccount`): `false` (Recommended) or `true`. If `true`, ask their own `sharePct` (`1–100`, e.g., `50`).
+  - **Optional: Do you have more than one Codex login you are entitled to use (for example, separate seats in your team's workspace)?** Default: **No**. If yes, collect a unique short name and a separate absolute Codex home folder for each login, in the order they should be tried. Save them as `codex.accounts` in the user config. Print the [official Codex sign-in command](https://developers.openai.com/codex/cli/reference#codex-login) for each folder, substituting the actual path and quoting it for the user's shell. The user runs each command and signs in themselves. The skill never signs in or handles credentials.
+    - Bash and similar shells: `CODEX_HOME='/absolute/path/to/codex-seat' codex login`
+    - PowerShell, in a separate terminal: `$env:CODEX_HOME = 'C:\absolute\path\to\codex-seat'; codex login`
+
+    Use only accounts you are allowed to use, and follow your provider's terms of use. Rotation spreads work across your own seats; it is not a way around a provider's limits on a single account.
+
 - **Gemini (`gemini`)**:
   - CLI binary (`cli`): `gemini` (Recommended for API-key/enterprise) or `agy` (consumer Google sign-in via Antigravity CLI).
   - Model: `<latest>` (CLI default, recommended), or a model name supported by the selected CLI.
@@ -101,6 +107,7 @@ Always show the default value that will be used if the user skips a question, an
 | `codex.maxConcurrent` | Integer `>= 1` | `2` |
 | `codex.sharedAccount` | Boolean | `false` |
 | `codex.sharePct` | Number `1..100` | `100` |
+| `codex.accounts` | Ordered array of `{ "name": "<short-id>", "home": "<absolute path>" }`. Names must be unique and match `^[a-z0-9-]{1,32}$`. Homes must be distinct. User config only. | Omitted or `[]` uses the current CLI environment |
 | `gemini.cli` | `"gemini"` or `"agy"` | `"gemini"` |
 | `gemini.model` | Model string | `"<latest>"` |
 | `gemini.effort` | Optional `low`, `medium` or `high`, for `agy` | CLI default |
@@ -117,5 +124,7 @@ Always show the default value that will be used if the user skips a question, an
 | `guard.allowAgents` | Array of lowercase agent names | `[]` |
 | `guard.toolExceptions` | Array of Claude-only connector names (found by setup) | `[]` |
 | `guard.auditLog` | Path to JSONL audit log | `"~/.engine-switch/claude-exceptions.jsonl"` |
+
+With accounts configured, use `~/.engine-switch/quota-codex-<name>.json` for each account's quota readings. The file uses the same format and freshness rules as `quota-codex.json`. Recent markers in `~/.engine-switch/ceilings/codex-<name>.json` and over-threshold readings (in `percent-or-error` mode) skip that account. A quota failure marks the current account and moves to the next eligible one. The engine-level marker is written only when all configured accounts are at ceiling.
 
 Skill format reference: [Agent Skills](https://agentskills.io).

@@ -32,6 +32,10 @@ On first use or when the user asks to reconfigure, run the setup interview befor
 2. Ask Round 1 and Round 2 questions: available engines, default reviewer (`codex` recommended) and new-chat mode, ordered chain (recommend Codex first, Gemini second, Claude Sonnet last), ceiling thresholds and mid-run watchdog, max concurrent reviews per engine (default `3`), shared-account share %, and guard-hook settings if used.
 3. Write `~/.engine-switch/config.json`, validate with `node scripts/config.cjs --validate ~/.engine-switch/config.json`, print a one-screen summary, and check the guard hook if Claude Code subagent enforcement is enabled.
 
+Optional Codex account rotation uses `codex.accounts` in the user config. Sign in to each separate Codex home yourself using the commands in `references/setup.md`. The skill never signs in or handles credentials.
+
+Use only accounts you are allowed to use, and follow your provider's terms of use. Rotation spreads work across your own seats; it is not a way around a provider's limits on a single account.
+
 ## Per-chat reviewer switch
 
 When the user says:
@@ -79,6 +83,7 @@ Exit codes:
 
 - **Engine order:** Starts with the chat's `reviewer` preference (or `defaults.reviewer`), then continues through `review.order` (`["codex", "gemini", "claude"]` by default). Choosing `claude` goes straight to Claude.
 - **When fallback triggers:** Only on `missing` binary, `logged-out` state, or proven `ceiling` (`quota-<engine>.json` over threshold, watchdog mid-run stop, or CLI rate-limit/quota error matching `/rate.?limit|quota|429|usage limit/i`). **Never** fall back on timeout or non-quota failure.
+- **Codex account rotation:** Retries quota failures on the next eligible account while the review worktree is clean. The engine-level ceiling marker is written only when every configured account is at ceiling.
 - **Claude reviewer:** Runs a fresh `claude -p --model sonnet --effort medium` session — never the chat that wrote the change.
 - **Guard hook compatibility:** When the `engine-guard.cjs` `PreToolUse` hook from `codex-gemini-subagents-for-claude-code` is installed, `review.cjs` leaves verified ceiling markers in `~/.engine-switch/ceilings/<engine>.json` whenever an engine hits ceiling. A Claude reviewer subagent spawned via the `Agent` tool only passes with `CLAUDE-ONLY: ceiling` after the preceding engines in the chain are proven at ceiling.
 

@@ -44,6 +44,35 @@ test('validateConfig rejects out-of-range percents, unknown engines, empty fallb
   assert.ok(bad({ review: { claude: { effort: 'turbo' } } }).length);
 });
 
+test('codex.accounts is optional and validates names and absolute homes', () => {
+  const validate = (accounts) => cfgMod.validateConfig(cfgMod.mergeDeep(cfgMod.DEFAULTS, { codex: { accounts } }));
+  const seat = { name: 'seat-1', home: path.join(os.tmpdir(), 'seat 1') };
+  assert.strictEqual(cfgMod.DEFAULTS.codex.accounts, undefined);
+  assert.deepStrictEqual(validate([]), []);
+  assert.deepStrictEqual(validate([seat, { name: 'seat-2', home: path.join(os.tmpdir(), 'seat 2') }]), []);
+  assert.match(validate(null).join('\n'), /codex\.accounts must be a list/);
+  assert.match(validate([{ ...seat, name: '../other' }]).join('\n'), /codex\.accounts\[0\]\.name/);
+  assert.match(validate([{ ...seat, home: 'relative/path' }]).join('\n'), /codex\.accounts\[0\]\.home/);
+  assert.match(validate([seat, seat]).join('\n'), /\.name must be unique/);
+  assert.match(validate([seat, { ...seat, name: 'other' }]).join('\n'), /\.home must be unique/);
+});
+
+test('only user config can select Codex account homes', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'es-codex-config-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const home = path.join(tmp, 'home');
+  const account = { name: 'user', home: path.join(tmp, 'user-seat') };
+  const projectAccount = { name: 'project', home: path.join(tmp, 'project-seat') };
+  fs.writeFileSync(path.join(tmp, '.engine-switch.json'), JSON.stringify({
+    codex: { accounts: [projectAccount], effort: 'high' },
+  }));
+  assert.strictEqual(cfgMod.loadConfig(tmp, home).codex.accounts, undefined);
+  cfgMod.writeConfig({ codex: { accounts: [account] } }, path.join(home, 'config.json'));
+  const loaded = cfgMod.loadConfig(tmp, home);
+  assert.deepStrictEqual(loaded.codex.accounts, [account]);
+  assert.strictEqual(loaded.codex.effort, 'high');
+});
+
 test('writeConfig writes valid config and rejects invalid config', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'es-rev-cfg-'));
   try {

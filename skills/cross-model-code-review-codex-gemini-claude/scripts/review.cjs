@@ -13,8 +13,11 @@ const cp = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { KNOWN_ENGINES, engineHome, loadConfig } = require('./config.cjs');
-const { readQuotaFile, checkQuota, markCeiling, looksLikeQuotaError, appendAuditLog } = require('./ceiling.cjs');
+const { KNOWN_ENGINES, engineHome, loadConfig, codexAccountEnv } = require('./config.cjs');
+const {
+  readQuotaFile, checkQuota, markCeiling, looksLikeQuotaError, appendAuditLog,
+  codexQuotaKey, codexAccountAtCeiling, recordCodexExhaustion, CODEX_ACCOUNTS_EXHAUSTED,
+} = require('./ceiling.cjs');
 const { readChatKey } = require('./engine-switch.cjs');
 const { spawnCli, spawnCliSync, killTree } = require('./cli-process.cjs');
 const { BLOCK_LIMIT, SEPARATION_REQUIRED, parseSeparation, reviewHistory, roundInstructions } = require('./review-round.cjs');
@@ -413,8 +416,8 @@ function getBinStub(bin) {
   return process.env['ENGINE_SWITCH_BIN_' + bin.toUpperCase()] || null;
 }
 
-function checkVersion(bin) {
-  return spawnCliSync(getBinStub(bin) || bin, ['--version'], { encoding: 'utf8', timeout: 15000 });
+function checkVersion(bin, env) {
+  return spawnCliSync(getBinStub(bin) || bin, ['--version'], { encoding: 'utf8', timeout: 15000, env });
 }
 
 function pidAlive(pid) {
@@ -519,12 +522,29 @@ function computeDiff(dir, range, report) {
   return { diff: diff.stdout, files };
 }
 
-function runSingleEngine(engine, cfg, ctx) {
+async function runEngine(engine, cfg, ctx) {
+  const accounts = engine === 'codex' ? cfg.codex.accounts : null;
+  if (!accounts?.length) return runSingleEngine(engine, cfg, ctx);
+
+  for (const account of accounts) {
+    if (codexAccountAtCeiling(account, cfg)) continue;
+    const result = await runSingleEngine(engine, cfg, ctx, account);
+    if (result.outcome !== 'ceiling') return { ...result, account: account.name };
+  }
+
+  const error = recordCodexExhaustion(cfg);
+  return error
+    ? { outcome: 'error', engine, reason: error }
+    : { outcome: 'ceiling', engine, reason: CODEX_ACCOUNTS_EXHAUSTED };
+}
+
+function runSingleEngine(engine, cfg, ctx, account) {
   return new Promise((resolve) => {
     const gmCli = ctx.cliOverride || (cfg.gemini && cfg.gemini.cli) || 'gemini';
     const bin = engine === 'gemini' ? gmCli : engine;
+    const quotaKey = account ? codexQuotaKey(account) : engine;
 
-    const ver = checkVersion(bin);
+    const ver = checkVersion(bin, account ? codexAccountEnv(process.env, account) : undefined);
     if (ver.error?.code === 'ENOENT') {
       resolve({ outcome: 'missing', engine, reason: bin + ' binary not found' });
       return;
@@ -534,7 +554,7 @@ function runSingleEngine(engine, cfg, ctx) {
       return;
     }
 
-    if (engine !== 'claude') {
+    if (!account && engine !== 'claude') {
       const quota = readQuotaFile(engine);
       const qReason = checkQuota(quota, cfg.switchOn, cfg[engine]);
       if (qReason) {
@@ -567,6 +587,20 @@ function runSingleEngine(engine, cfg, ctx) {
         await sleepAsync(Math.min(pollMs, Math.max(0, ctx.maxWaitMs - (Date.now() - waitStarted))));
       }
 
+      if (account) {
+        if (codexAccountAtCeiling(account, cfg)) {
+          releaseLock(slot);
+          resolve({ outcome: 'ceiling', engine });
+          return;
+        }
+        if (!ctx.worktreeReady()) {
+          releaseLock(slot);
+          resolve({ outcome: 'error', engine, reason: 'the worktree changed; refusing to start another account' });
+          return;
+        }
+        console.error('[review] trying codex account ' + account.name + '...');
+      }
+
       tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'es-review-'));
 
       const answerFile = path.join(tempDir, 'answer.txt');
@@ -591,7 +625,7 @@ function runSingleEngine(engine, cfg, ctx) {
       const allowEnv = engine === 'gemini'
         ? ['GEMINI_API_KEY', 'GOOGLE_API_KEY']
         : (engine === 'claude' ? ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'] : ['OPENAI_API_KEY', 'CODEX_API_KEY']);
-      const childEnv = stripSecretEnv(process.env, allowEnv);
+      const childEnv = codexAccountEnv(stripSecretEnv(process.env, allowEnv), account);
       if (engine === 'claude') delete childEnv.CLAUDECODE;
 
       const startedAt = Date.now();
@@ -611,7 +645,7 @@ function runSingleEngine(engine, cfg, ctx) {
 
       const watchdog = engine === 'claude' ? null : setInterval(() => {
         if (cfg.switchOn && cfg.switchOn.stopMidRun === false) return;
-        const q = readQuotaFile(engine);
+        const q = readQuotaFile(quotaKey);
         const r = checkQuota(q, cfg.switchOn, cfg[engine]);
         if (r && !stoppedKind) {
           stoppedKind = 'ceiling';
@@ -639,6 +673,15 @@ function runSingleEngine(engine, cfg, ctx) {
         resolve(res);
       };
 
+      const finishCeiling = (reason, seconds) => {
+        const marked = markCeiling(quotaKey, reason);
+        if (account && !marked) {
+          finish({ outcome: 'error', engine, seconds, reason: 'could not write quota ceiling marker' });
+          return;
+        }
+        finish({ outcome: 'ceiling', engine, seconds, reason });
+      };
+
       child.on('error', (err) => {
         if (err && err.code === 'ENOENT') {
           finish({ outcome: 'missing', engine, reason: cmd.bin + ' not found' });
@@ -651,8 +694,7 @@ function runSingleEngine(engine, cfg, ctx) {
         if (finished) return;
         const seconds = Math.round((Date.now() - startedAt) / 1000);
         if (stoppedKind === 'ceiling') {
-          markCeiling(engine, stoppedReason);
-          finish({ outcome: 'ceiling', engine, seconds, reason: stoppedReason });
+          finishCeiling(stoppedReason, seconds);
           return;
         }
         if (stoppedKind === 'timeout') {
@@ -671,9 +713,7 @@ function runSingleEngine(engine, cfg, ctx) {
         const diagnostics = stderr + '\n' + error;
         if (status !== 0 || !output.trim()) {
           if (looksLikeQuotaError(diagnostics)) {
-            const reason = 'quota or rate-limit error from ' + cmd.bin;
-            markCeiling(engine, reason);
-            finish({ outcome: 'ceiling', engine, seconds, reason });
+            finishCeiling('quota or rate-limit error from ' + cmd.bin, seconds);
             return;
           }
           if (looksLikeAuthError(diagnostics)) {
@@ -890,10 +930,12 @@ async function reviewHead({ flags, dir, gitInfo, cfg, chain, title, body, baseRe
   }
   const maxWaitMs = (flags.maxWait !== null ? flags.maxWait : 600) * 1000;
   const skipped = [];
+  const sameHead = () => gitOut(dir, ['rev-parse', 'HEAD']) === originalHead
+    && gitOut(dir, ['rev-parse', '--abbrev-ref', 'HEAD']) === branch;
 
   for (const engine of chain) {
     console.error('[review] trying ' + engine + '...');
-    const res = await runSingleEngine(engine, cfg, {
+    const res = await runEngine(engine, cfg, {
       dir,
       pr: flags.pr,
       baseRef,
@@ -901,9 +943,10 @@ async function reviewHead({ flags, dir, gitInfo, cfg, chain, title, body, baseRe
       gitInfo,
       cliOverride: flags.cli,
       maxWaitMs,
+      worktreeReady: () => sameHead() && readStatus() === prePorcelain,
     });
 
-    if (gitOut(dir, ['rev-parse', 'HEAD']) !== originalHead || gitOut(dir, ['rev-parse', '--abbrev-ref', 'HEAD']) !== branch) {
+    if (!sameHead()) {
       console.error('[review] HEAD or branch changed during review; refusing to write a verdict');
       return 1;
     }
@@ -982,6 +1025,7 @@ async function reviewHead({ flags, dir, gitInfo, cfg, chain, title, body, baseRe
           at: Date.now(),
           event: 'review',
           engine: res.engine,
+          ...(res.account ? { account: res.account } : {}),
           pr: flags.pr || null,
           base: baseRef,
           verdict,
@@ -993,7 +1037,8 @@ async function reviewHead({ flags, dir, gitInfo, cfg, chain, title, body, baseRe
         cfg.review.auditLog
       );
 
-      console.log('VERDICT: ' + verdict + ' | ENGINE: ' + res.engine + ' | HEAD: ' + reviewedHead + ' | FILE: ' + reviewRelPath);
+      const account = res.account ? ' | ACCOUNT: ' + res.account : '';
+      console.log('VERDICT: ' + verdict + ' | ENGINE: ' + res.engine + ' | HEAD: ' + reviewedHead + ' | FILE: ' + reviewRelPath + account);
       return 0;
     }
 

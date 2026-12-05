@@ -8,6 +8,7 @@ const path = require('path');
 const r = require('../review.cjs');
 const sw = require('../engine-switch.cjs');
 const cfgMod = require('../config.cjs');
+const { ceilingFilePath, markCeiling, readCeiling } = require('../ceiling.cjs');
 
 const REVIEW_SCRIPT = path.resolve(__dirname, '..', 'review.cjs');
 const SID = '11111111-2222-3333-4444-555555555555';
@@ -246,6 +247,112 @@ fs.writeFileSync(out, 'Fixed non-numeric coercion in billing.js.\\nVERDICT: APPR
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+function setupReviewAccounts(t) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'es-review-accounts-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const home = path.join(tmp, 'state');
+  const { repo } = makeTempRepoWithBranch(tmp);
+  const fakeBin = path.join(tmp, 'fake-codex.cjs');
+  const attemptsFile = path.join(tmp, 'attempts.jsonl');
+  fs.mkdirSync(home);
+  fs.writeFileSync(fakeBin, `'use strict';
+const fs = require('fs');
+const path = require('path');
+const args = process.argv.slice(2);
+if (args.includes('--version')) process.exit(0);
+const name = path.basename(process.env.CODEX_HOME || 'unset');
+const prompt = fs.readFileSync(0, 'utf8');
+fs.appendFileSync(process.env.TEST_ATTEMPTS, JSON.stringify({ name, prompt }) + '\\n');
+if (name === 'dirty') fs.appendFileSync('billing.js', '// partial fix\\n');
+if (name === 'quota' || name === 'dirty') {
+  console.error('rate limit exceeded');
+  process.exit(1);
+}
+if (name === 'non-quota') process.exit(2);
+fs.writeFileSync(args[args.indexOf('-o') + 1], 'VERDICT: APPROVE');
+`);
+  return {
+    home,
+    config(names) {
+      const accounts = names?.map((name) => ({ name, home: path.join(tmp, name) }));
+      fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ codex: { accounts }, switchOn: { ceilingValidMinutes: 1 } }));
+    },
+    run() {
+      return cp.spawnSync(process.execPath, [REVIEW_SCRIPT, '--engine', 'codex', '--dir', repo, '--base', 'main', '--no-commit'], {
+        env: {
+          ...process.env, CODEX_HOME: path.join(tmp, 'inherited-seat'), ENGINE_SWITCH_HOME: home,
+          ENGINE_SWITCH_BIN_CODEX: fakeBin, TEST_ATTEMPTS: attemptsFile,
+        },
+        encoding: 'utf8',
+      });
+    },
+    attempts() {
+      return fs.readFileSync(attemptsFile, 'utf8').trim().split('\n').map(JSON.parse);
+    },
+  };
+}
+
+test('review inherits CODEX_HOME when accounts are absent or empty', (t) => {
+  const fixture = setupReviewAccounts(t);
+  for (const names of [undefined, []]) {
+    fixture.config(names);
+    const result = fixture.run();
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout, /ACCOUNT:/);
+  }
+  assert.deepStrictEqual(fixture.attempts().map(({ name }) => name), ['inherited-seat', 'inherited-seat']);
+});
+
+test('review skips marked and over-quota accounts and retries the same prompt in order', (t) => {
+  const fixture = setupReviewAccounts(t);
+  fixture.config(['marked', 'over', 'quota', 'next']);
+  const { home } = fixture;
+  assert.ok(markCeiling('codex-marked', 'quota', home));
+  fs.writeFileSync(path.join(home, 'quota-codex-over.json'), JSON.stringify({ windowPct: 95, at: Date.now() }));
+  fs.writeFileSync(path.join(home, 'quota-codex.json'), JSON.stringify({ windowPct: 99, at: Date.now() }));
+  fs.writeFileSync(ceilingFilePath('codex-quota', home), JSON.stringify({
+    engine: 'codex-quota', reason: 'expired', at: Date.now() - 120_000,
+  }));
+
+  const result = fixture.run();
+  assert.strictEqual(result.status, 0, result.stderr);
+  assert.match(result.stdout, /ACCOUNT: next/);
+  assert.match(result.stderr, /trying codex account quota/);
+  assert.ok(!result.stdout.includes(path.dirname(home)) && !result.stderr.includes(path.dirname(home)));
+  const attempts = fixture.attempts();
+  assert.deepStrictEqual(attempts.map(({ name }) => name), ['quota', 'next']);
+  assert.strictEqual(attempts[0].prompt, attempts[1].prompt);
+  assert.match(readCeiling('codex-quota', home).reason, /quota or rate-limit/);
+  assert.strictEqual(readCeiling('codex', home), null);
+  const audit = fs.readFileSync(path.join(home, 'review-history.jsonl'), 'utf8');
+  assert.strictEqual(JSON.parse(audit).account, 'next');
+  assert.ok(!audit.includes(path.dirname(home)));
+});
+
+test('review returns exit 3 and records the engine ceiling when all Codex accounts are exhausted', (t) => {
+  const fixture = setupReviewAccounts(t);
+  fixture.config(['marked', 'quota']);
+  assert.ok(markCeiling('codex-marked', 'quota', fixture.home));
+  assert.strictEqual(fixture.run().status, 3);
+  assert.ok(readCeiling('codex-quota', fixture.home));
+  assert.ok(readCeiling('codex', fixture.home));
+  assert.strictEqual(fixture.run().status, 3);
+  assert.deepStrictEqual(fixture.attempts().map(({ name }) => name), ['quota']);
+});
+
+test('review stops rotation on other failures or partial reviewer edits', (t) => {
+  const fixture = setupReviewAccounts(t);
+  fixture.config(['non-quota', 'next']);
+  assert.strictEqual(fixture.run().status, 1);
+  fixture.config(['dirty', 'next']);
+  const result = fixture.run();
+  assert.strictEqual(result.status, 1);
+  assert.match(result.stderr, /worktree changed/);
+  assert.deepStrictEqual(fixture.attempts().map(({ name }) => name), ['non-quota', 'dirty']);
+  assert.ok(readCeiling('codex-dirty', fixture.home));
+  assert.strictEqual(readCeiling('codex', fixture.home), null);
 });
 
 test('fallback chain: codex at quota ceiling -> gemini logged out -> claude -p sonnet medium succeeds and writes ceiling marker', () => {

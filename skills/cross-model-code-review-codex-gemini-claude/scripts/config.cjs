@@ -122,6 +122,37 @@ function validateConfig(cfg) {
   if (typeof cx.sharePct !== 'number' || !Number.isFinite(cx.sharePct) || cx.sharePct < 1 || cx.sharePct > 100) {
     errors.push('codex.sharePct must be a number between 1 and 100');
   }
+  if (cx.accounts !== undefined) {
+    if (!Array.isArray(cx.accounts)) {
+      errors.push('codex.accounts must be a list');
+    } else {
+      const names = new Set();
+      const homes = new Set();
+      for (const [i, account] of cx.accounts.entries()) {
+        const key = 'codex.accounts[' + i + ']';
+        if (!isObj(account)) {
+          errors.push(key + ' must be an object');
+          continue;
+        }
+        if (typeof account.name !== 'string' || !/^[a-z0-9-]{1,32}$/.test(account.name)) {
+          errors.push(key + '.name must match ^[a-z0-9-]{1,32}$');
+        } else if (names.has(account.name)) {
+          errors.push(key + '.name must be unique');
+        }
+        names.add(account.name);
+        const home = account.home;
+        if (typeof home !== 'string' || home.includes('\0') || !path.isAbsolute(home) ||
+            (process.platform === 'win32' && path.parse(home).root.length === 1)) {
+          errors.push(key + '.home must be an absolute path');
+        } else {
+          const resolved = path.resolve(home);
+          const homeKey = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+          if (homes.has(homeKey)) errors.push(key + '.home must be unique');
+          homes.add(homeKey);
+        }
+      }
+    }
+  }
 
   const gm = cfg.gemini || {};
   if (!KNOWN_GEMINI_CLIS.includes(gm.cli)) errors.push('gemini.cli must be gemini or agy');
@@ -198,9 +229,22 @@ function loadConfig(cwd, home) {
   if (globalUser) cfg = mergeDeep(cfg, globalUser);
   if (cwd) {
     const projectUser = readConfigFile(path.join(cwd, '.engine-switch.json'));
-    if (projectUser) cfg = mergeDeep(cfg, projectUser);
+    if (projectUser) {
+      // Only the user config may select a CLI home, which can contain credentials and executable settings.
+      if (isObj(projectUser.codex)) delete projectUser.codex.accounts;
+      cfg = mergeDeep(cfg, projectUser);
+    }
   }
   return assertValidConfig(cfg);
+}
+
+// Explicit homes use their own saved login. Keep inherited auth and home for legacy runs.
+function codexAccountEnv(env, account) {
+  if (!account) return env;
+  const excluded = new Set(['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'CODEX_ACCESS_TOKEN']);
+  const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !excluded.has(key.toUpperCase())));
+  childEnv.CODEX_HOME = account.home;
+  return childEnv;
 }
 
 function writeConfig(rawCfg, filePath, home) {
@@ -259,6 +303,7 @@ module.exports = {
   mergeDeep,
   validateConfig,
   loadConfig,
+  codexAccountEnv,
   writeConfig,
   globalConfigPath,
   resolveAuditLogPath,
