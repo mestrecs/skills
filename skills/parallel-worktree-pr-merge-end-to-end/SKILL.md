@@ -39,7 +39,7 @@ If `.parallel-pr.json` is missing at the repo root, set up first. Question wordi
 
 1. Run `node scripts/detect.cjs`. It prints JSON: repo, base branch, test command, OS, whether `gh` is installed and logged in, which engines (claude, codex, gemini) are installed and logged in, and deploy hints. Show the findings in plain words. Check the GitHub CLI and repository prerequisites in the setup reference.
 2. Generate the preview with `node scripts/config.cjs --recommended` using the detection result as described in [the setup reference](references/setup.md). Show 3–6 lines before asking.
-   - Repository, base branch and detected test command. If there is no test command, say "No test command found: merges will not run a local test suite."
+   - Repository, base branch, and test command from the merged preview. If the preview has no test command, say "No test command configured. Merges will skip the local test suite."
    - Reviewer and helper order and quota ceilings for enabled external reviewers.
    - Review rule and the paths that require review. For the critical-path rule with an empty list, say "Required review: none, no critical paths set."
    - Concurrent test and review slots and the deploy mode.

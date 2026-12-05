@@ -19,11 +19,11 @@ Show it in plain words ("repo owner/name, base main, tests with `npm test`, GitH
 
 Capture the detection JSON from Step 0 in an OS temp file. Run `node scripts/config.cjs --recommended --detect <file.json>` for a read-only preview. Running `node scripts/config.cjs --recommended` without a file runs detection again.
 
-Claude qualifies when installed. Other engines must be installed and signed in. If no engine qualifies, show the CLI message and offer **Adjust each setting**. If detection cannot identify a GitHub `owner/name`, explain that the recommended config needs it and use the full interview to supply it.
+Claude qualifies when installed and its sign-in status is true or unknown. Other engines must be installed and signed in. If no engine qualifies, show the CLI message and offer **Adjust each setting**. If neither detection nor the saved config provides a GitHub `owner/name`, use the full interview to supply it.
 
-Show 3–6 lines from the preview and the detection result before asking. The preview uses schema defaults for settings outside the recommendation. Existing values for those settings carry over when saving.
+Show 3–6 lines from the preview and the detection result before asking. The preview shows the config that accepting will save, including retained settings and schema defaults for any remaining gaps.
 
-- Repository, base branch and detected test command. If there is no test command, say "No test command found: merges will not run a local test suite."
+- Repository, base branch, and test command from the merged preview. If the preview has no test command, say "No test command configured. Merges will skip the local test suite."
 - Reviewer and helper order and quota ceilings for enabled external reviewers.
 - Review rule and the paths that require review. For the critical-path rule with an empty list, say "Required review: none, no critical paths set."
 - Concurrent test and review slots and the deploy mode.

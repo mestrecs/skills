@@ -31,13 +31,13 @@ On first use or when the user asks to reconfigure, run the setup interview and r
    - Enabled engines, chosen Gemini CLI if enabled, and the default helper, reviewer and fallback order.
    - New-chat mode and the effect of opt-in on Claude helpers.
    - Short-window and weekly quota ceilings, mid-run watchdog and concurrent run limits for enabled external engines.
-   - Whether account rotation and Claude-only exceptions are enabled.
+   - Whether account rotation is enabled and any configured Claude-only exceptions.
 
    If the preview succeeds, ask **Use the recommended setup?** with **Yes, recommended (Recommended)** and **Adjust each setting** using the existing per-tool asking method in the setup reference. If no engine qualifies, give the CLI message and offer **Adjust each setting**.
 
-   On **Yes, recommended (Recommended)**, run `node scripts/config.cjs --recommended --write` with the same `--detect <file.json>` used for the preview. Validate with `node scripts/config.cjs --validate "<printed path>"` and report that path. Continue to step 4. On **Adjust each setting**, confirm or correct the findings and continue with the original interview.
+   On **Yes, recommended (Recommended)**, skip to step 4 with the previewed settings. On **Adjust each setting**, confirm or correct the findings and continue with the original interview.
 3. Ask Round 1 and Round 2 questions (engines, default per role, opt-in vs all-chats default, fallback chain, quota ceilings and watchdog behavior, ceiling marker validity, models/effort, concurrency, shared-account share %, allowed Claude-only named agents, Claude-only connector exceptions from `connectors.claudeOnly`, audit log path).
-4. Follow the finish steps in `references/setup.md` to install the restricted agent when connector exceptions are configured, save and validate the answers from the full interview, and set up and verify the guard hook.
+4. Follow the finish steps in `references/setup.md` on either path. If `guard.toolExceptions` has entries, install or update the restricted agent before saving. On Yes, save with `node scripts/config.cjs --recommended --write` using the same `--detect <file.json>` as the preview. On either path, validate and report the saved path, show the summary, and set up or verify the guard hook.
 
 Optional Codex account rotation uses `codex.accounts` in the user config. Sign in to each separate Codex home yourself using the commands in `references/setup.md`. The skill never signs in or handles credentials.
 

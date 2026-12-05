@@ -241,7 +241,7 @@ function writeConfig(rawCfg, filePath, home) {
 function recommendedSettings(detection) {
   if (!isObj(detection?.engines)) throw new Error('detection JSON must include engines');
   const available = (name) => detection.engines[name]?.installed === true &&
-    (name === 'claude' || detection.engines[name]?.authed === true);
+    (name === 'claude' ? detection.engines[name]?.authed !== false : detection.engines[name]?.authed === true);
   const geminiCli = KNOWN_GEMINI_CLIS.find(available);
   const engines = DEFAULTS.engines.filter((engine) => engine === 'gemini' ? geminiCli : available(engine));
   if (!engines.length) throw new Error('No engine is installed and logged in. Install or log in to one, or choose Adjust each setting.');
@@ -253,6 +253,11 @@ function recommendedSettings(detection) {
     fallback: fallback.length ? fallback : engines,
     ...(geminiCli && { gemini: { cli: geminiCli } }),
   };
+}
+
+function mergeRecommendedConfig(dest, recommendation) {
+  const existing = readConfigFile(dest) || {};
+  return assertValidConfig(mergeDeep(DEFAULTS, mergeDeep(existing, recommendation)));
 }
 
 function writeRecommended(dest, recommendation) {
@@ -268,9 +273,7 @@ function writeRecommended(dest, recommendation) {
   }
   try {
     try {
-      const existing = readConfigFile(dest) || {};
-      const updated = mergeDeep(existing, recommendation);
-      assertValidConfig(mergeDeep(DEFAULTS, updated));
+      const updated = mergeRecommendedConfig(dest, recommendation);
       fs.writeFileSync(fd, JSON.stringify(updated, null, 2) + '\n', 'utf8');
     } finally {
       fs.closeSync(fd);
@@ -295,10 +298,11 @@ function main(argv) {
     const detection = fromFile ? readConfigFile(options[1], 'detection file') : require('./detect.cjs').detect();
     if (!detection) throw new Error('detection file not found');
     const recommendation = recommendedSettings(detection);
+    const dest = path.resolve(globalConfigPath());
     if (write) {
-      console.log(writeRecommended(path.resolve(globalConfigPath()), recommendation));
+      console.log(writeRecommended(dest, recommendation));
     } else {
-      console.log(JSON.stringify(assertValidConfig(mergeDeep(DEFAULTS, recommendation)), null, 2));
+      console.log(JSON.stringify(mergeRecommendedConfig(dest, recommendation), null, 2));
     }
     return 0;
   }

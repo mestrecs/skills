@@ -22,14 +22,15 @@ If a selected CLI is missing or not signed in, show its official link and comman
 
 Capture the detection JSON from Step 0 in an OS temp file. Run `node scripts/config.cjs --recommended --detect <file.json>` for a read-only preview. Running `node scripts/config.cjs --recommended` without a file runs detection again.
 
-Claude qualifies when installed. Other engines must be installed and signed in. If no engine qualifies, show the CLI message and offer **Adjust each setting**. Prefer the default `gemini` CLI and use `agy` when it is the only signed-in Gemini CLI.
+Claude qualifies when installed and its sign-in status is true or unknown. Other engines must be installed and signed in. If no engine qualifies, show the CLI message and offer **Adjust each setting**. Prefer the default `gemini` CLI and use `agy` when it is the only signed-in Gemini CLI.
 
-Show 3–6 lines from the preview and the detection result before asking. The preview uses schema defaults for settings outside the recommendation. Existing values for those settings carry over when saving.
+Show 3–6 lines from the preview and the detection result before asking. The preview shows the config that accepting will save, including retained settings and schema defaults for any remaining gaps.
 
 - Enabled engines, chosen Gemini CLI if enabled, and the default reviewer and review order.
 - Short-window and weekly quota ceilings and whether the mid-run watchdog is on.
 - Concurrent reviews per engine and the review timeout.
 - GitHub CLI sign-in status if the user needs PR reviews.
+- New-chat mode and any configured guard exceptions.
 
 If the preview succeeds, ask **Use the recommended setup?** using the existing per-tool method below. Show these two options in order.
 

@@ -30,13 +30,13 @@ If detection reports that the shared config is missing (or the user says `"recon
    - Enabled engines, chosen Gemini CLI if enabled, and the default helper, reviewer and fallback order.
    - Quota ceilings, the mid-run watchdog and the concurrent run limits for enabled external engines.
    - Search model, normal and retry effort, the Opus attempt and the retry limit.
-   - Whether the lean helper and guard exceptions are enabled.
+   - New-chat mode, whether the lean helper is enabled, and any configured guard exceptions.
 
    If the preview succeeds, ask **Use the recommended setup?** with **Yes, recommended (Recommended)** and **Adjust each setting** using the existing per-tool asking method in the setup reference. If no engine qualifies, give the CLI message and offer **Adjust each setting**.
 
    On **Yes, recommended (Recommended)**, run `node scripts/config.cjs --recommended --write` with the same `--detect <file.json>` used for the preview. Validate with `node scripts/config.cjs --validate "<printed path>"` and report that path. Continue to step 4. On **Adjust each setting**, confirm or correct the findings and continue with the original interview.
 3. Ask Round 1 and Round 2 questions (model-routing policy, lean helper toggle — off by default — plus shared engine-switch defaults).
-4. After the full interview, save and validate the answers as described in the setup reference. On either path, print the `settings.json` hook snippet (`matcher: "Agent|Task"`) and verify `scripts/hooks/model-router.cjs` runs cleanly against sample JSON stdin.
+4. After the full interview, save and validate the answers as described in the setup reference. On either path, follow the remaining finish steps in order. Install the lean helper if enabled, show the summary, then provide the `settings.json` snippet (`matcher: "Agent|Task"`) if the hook is missing and verify `scripts/hooks/model-router.cjs` runs cleanly against sample JSON stdin.
 
 ## Routing rules at a glance
 

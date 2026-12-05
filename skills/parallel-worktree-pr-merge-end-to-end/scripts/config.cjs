@@ -156,13 +156,13 @@ function recommendedSettings(detection) {
   if (!isObj(detection?.engines)) throw new Error('detection JSON must include engines');
   const engines = ['codex', 'gemini', 'claude'].filter((engine) => (
     detection.engines[engine]?.installed === true &&
-    (engine === 'claude' || detection.engines[engine]?.authed === true)
+    (engine === 'claude' ? detection.engines[engine]?.authed !== false : detection.engines[engine]?.authed === true)
   ));
   if (!engines.length) throw new Error('No engine is installed and logged in. Install or log in to one, or choose Adjust each setting.');
   return {
-    repo: detection.repo,
-    baseBranch: detection.baseBranch || DEFAULTS.baseBranch,
-    testCommand: detection.testCommand ?? DEFAULTS.testCommand,
+    ...(detection.repo && { repo: detection.repo }),
+    ...(detection.baseBranch && { baseBranch: detection.baseBranch }),
+    ...(detection.testCommand && { testCommand: detection.testCommand }),
     review: { engines },
     helpers: { engines },
   };
@@ -188,6 +188,14 @@ function checkConfig(cfg) {
   return 0;
 }
 
+function mergeRecommendedConfig(dest, recommendation) {
+  const existing = readJsonObject(dest, 'config file', true) || {};
+  const cfg = mergeDeep(DEFAULTS, mergeDeep(existing, recommendation));
+  const errors = validateConfig(cfg);
+  if (errors.length) throw new Error(errors.join('\n'));
+  return cfg;
+}
+
 function writeRecommended(dest, recommendation) {
   // The sibling file also locks the read/merge/write against other recommendation writers.
   const staged = dest + '.lock';
@@ -200,10 +208,7 @@ function writeRecommended(dest, recommendation) {
   }
   try {
     try {
-      const existing = readJsonObject(dest, 'config file', true) || {};
-      const updated = mergeDeep(existing, recommendation);
-      const errors = validateConfig(mergeDeep(DEFAULTS, updated));
-      if (errors.length) throw new Error(errors.join('\n'));
+      const updated = mergeRecommendedConfig(dest, recommendation);
       fs.writeFileSync(fd, JSON.stringify(updated, null, 2) + '\n', 'utf8');
     } finally {
       fs.closeSync(fd);
@@ -232,14 +237,13 @@ function main(argv) {
         ? readJsonObject(flags.detect, 'detection file')
         : require('./detect.cjs').detect(cwd);
       const recommendation = recommendedSettings(detection);
+      const dest = path.join(repoRoot(cwd), CONFIG_FILE);
       if (flags.write) {
-        console.log(writeRecommended(path.join(repoRoot(cwd), CONFIG_FILE), recommendation));
-        return 0;
+        console.log(writeRecommended(dest, recommendation));
+      } else {
+        console.log(JSON.stringify(mergeRecommendedConfig(dest, recommendation), null, 2));
       }
-      const cfg = mergeDeep(DEFAULTS, recommendation);
-      const status = checkConfig(cfg);
-      if (status === 0) console.log(JSON.stringify(cfg, null, 2));
-      return status;
+      return 0;
     } catch (e) {
       console.error(e.message);
       return 2;

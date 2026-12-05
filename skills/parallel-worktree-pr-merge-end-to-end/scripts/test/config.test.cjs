@@ -57,8 +57,8 @@ const signedIn = { installed: true, authed: true };
 for (const [label, repoSettings, detected, engines] of [
   ['all installed and signed-in engines', { baseBranch: 'trunk', testCommand: 'npm test' },
     { claude: signedIn, codex: signedIn, gemini: signedIn }, ['codex', 'gemini', 'claude']],
-  ['Claude alone when other engines are unavailable', { baseBranch: 'trunk', testCommand: 'npm test' },
-    { claude: { installed: true, authed: false }, codex: { installed: true, authed: false }, gemini: { installed: false, authed: true } }, ['claude']],
+  ['Claude alone when its sign-in state is unknown', { baseBranch: 'trunk', testCommand: 'npm test' },
+    { claude: { installed: true }, codex: { installed: true, authed: false }, gemini: { installed: false, authed: true } }, ['claude']],
   ['Claude alone with no detected test or base branch', { baseBranch: null, testCommand: null },
     { claude: signedIn }, ['claude']],
 ]) {
@@ -68,7 +68,8 @@ for (const [label, repoSettings, detected, engines] of [
       fixtureEnvironmentValue: 'fixture-private-value',
       connectors: { claudeOnly: ['fixture-connector'] },
     };
-    const { configFile, detectFile, run } = recommendationFixture(t, JSON.stringify(detection));
+    const { temp, configFile, detectFile, run } = recommendationFixture(t, JSON.stringify(detection));
+    h.git(temp, ['init', '--quiet']);
     const output = run('--recommended', '--detect', detectFile);
     assert.strictEqual(fs.existsSync(configFile), false);
     const cfg = JSON.parse(output);
@@ -107,10 +108,8 @@ function recommendationFixture(t, input) {
 for (const [label, detection, message] of [
   ['malformed detection', '{"engines": fixture-private-value', 'detection file must be a readable JSON object'],
   ['missing engines', JSON.stringify({}), 'detection JSON must include engines'],
-  ['no eligible engine', JSON.stringify({ engines: {
-    claude: { installed: false, authed: true },
-    codex: { installed: true, authed: false },
-    gemini: { installed: false, authed: true },
+  ['signed-out Claude alone', JSON.stringify({ engines: {
+    claude: { installed: true, authed: false },
   } }), 'No engine is installed and logged in. Install or log in to one, or choose Adjust each setting.'],
 ]) {
   test('--recommended rejects ' + label + ' with a single diagnostic', (t) => {
@@ -126,16 +125,18 @@ for (const [label, detection, message] of [
 }
 
 test('--recommended --write creates and overlays config with stable bytes', (t) => {
-  const detection = { repo: 'acme/widgets', baseBranch: 'trunk', testCommand: 'npm test', engines: { claude: { installed: true, authed: false } } };
+  const detection = { repo: 'acme/widgets', baseBranch: 'trunk', testCommand: 'npm test', engines: { claude: signedIn } };
   const { temp, configFile, detectFile, run, runRecommended } = recommendationFixture(t, JSON.stringify(detection));
   h.git(temp, ['init', '--quiet']);
   const write = () => run('--recommended', '--write', '--detect', detectFile).trim();
-  assert.strictEqual(write(), configFile);
+  // Temp paths differ only in spelling across OSes (/private on macOS, 8.3 short names on Windows).
+  const real = (p) => fs.realpathSync.native(p).toLowerCase();
+  assert.strictEqual(real(write()), real(configFile));
   const recommended = {
     repo: 'acme/widgets', baseBranch: 'trunk', testCommand: 'npm test',
     review: { engines: ['claude'] }, helpers: { engines: ['claude'] },
   };
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(configFile, 'utf8')), recommended);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(configFile, 'utf8')), cfgMod.mergeDeep(cfgMod.DEFAULTS, recommended));
 
   const existing = {
     baseBranch: 'main',
@@ -148,8 +149,8 @@ test('--recommended --write creates and overlays config with stable bytes', (t) 
   fs.writeFileSync(configFile, before, 'utf8');
   const preview = runRecommended();
   assert.strictEqual(preview.status, 0);
-  assert.strictEqual(JSON.parse(preview.stdout).otherSkill, undefined);
-  assert.strictEqual(preview.stdout.includes('fixture-only'), false);
+  const previewConfig = JSON.parse(preview.stdout);
+  assert.strictEqual(previewConfig.review.requiredFor, 'always');
   assert.strictEqual(fs.readFileSync(configFile, 'utf8'), before);
 
   const staged = configFile + '.lock';
@@ -164,12 +165,13 @@ test('--recommended --write creates and overlays config with stable bytes', (t) 
 
   assert.strictEqual(write(), configFile);
   const saved = fs.readFileSync(configFile);
-  assert.deepStrictEqual(JSON.parse(saved.toString('utf8')), {
+  assert.strictEqual(saved.toString('utf8'), preview.stdout);
+  assert.deepStrictEqual(previewConfig, cfgMod.mergeDeep(cfgMod.DEFAULTS, {
     ...existing,
     ...recommended,
     review: { ...existing.review, ...recommended.review },
     helpers: { ...existing.helpers, ...recommended.helpers },
-  });
+  }));
   run('--validate', configFile);
   assert.strictEqual(write(), configFile);
   assert.deepStrictEqual(fs.readFileSync(configFile), saved);
@@ -183,6 +185,28 @@ test('--recommended --write creates and overlays config with stable bytes', (t) 
   assert.match(rejected.stderr, /version must be 1/);
   assert.strictEqual(fs.readFileSync(configFile, 'utf8'), invalid);
   assert.strictEqual(fs.existsSync(staged), false);
+});
+
+test('--recommended keeps repository settings when detection finds no values', (t) => {
+  const detection = {
+    repo: null, baseBranch: null, testCommand: null,
+    engines: { claude: signedIn },
+  };
+  const { temp, configFile, runRecommended } = recommendationFixture(t, JSON.stringify(detection));
+  h.git(temp, ['init', '--quiet']);
+  const existing = {
+    repo: 'acme/widgets', baseBranch: 'release', testCommand: ['npm run lint', 'npm run test:ci'],
+  };
+  fs.writeFileSync(configFile, JSON.stringify(existing), 'utf8');
+
+  const preview = runRecommended();
+  assert.strictEqual(preview.status, 0);
+  const { repo, baseBranch, testCommand } = JSON.parse(preview.stdout);
+  assert.deepStrictEqual({ repo, baseBranch, testCommand }, existing);
+
+  const written = runRecommended('--write');
+  assert.strictEqual(written.status, 0);
+  assert.strictEqual(fs.readFileSync(configFile, 'utf8'), preview.stdout);
 });
 
 test('loadConfig accepts a UTF-8 BOM', (t) => {

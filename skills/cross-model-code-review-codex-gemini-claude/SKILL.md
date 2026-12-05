@@ -34,6 +34,7 @@ On first use or when the user asks to reconfigure, run the setup interview befor
    - Short-window and weekly quota ceilings and whether the mid-run watchdog is on.
    - Concurrent reviews per engine and the review timeout.
    - GitHub CLI sign-in status if the user needs PR reviews.
+   - New-chat mode and any configured guard exceptions.
 
    If the preview succeeds, ask **Use the recommended setup?** with **Yes, recommended (Recommended)** and **Adjust each setting** using the existing per-tool asking method in the setup reference. If no engine qualifies, give the CLI message and offer **Adjust each setting**.
 

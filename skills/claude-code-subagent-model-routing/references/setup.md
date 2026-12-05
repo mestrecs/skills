@@ -21,21 +21,21 @@ If a chosen CLI is missing or not signed in, show its official setup command and
 
 Capture the detection JSON from Step 0 in an OS temp file. Run `node scripts/config.cjs --recommended --detect <file.json>` for a read-only preview. Running `node scripts/config.cjs --recommended` without a file runs detection again.
 
-Claude qualifies when installed. Other engines must be installed and signed in. If no engine qualifies, show the CLI message and offer **Adjust each setting**. Prefer the default `gemini` CLI and use `agy` when it is the only signed-in Gemini CLI.
+Claude qualifies when installed and its sign-in status is true or unknown. Other engines must be installed and signed in. If no engine qualifies, show the CLI message and offer **Adjust each setting**. Prefer the default `gemini` CLI and use `agy` when it is the only signed-in Gemini CLI.
 
-Show 3–6 lines from the preview and the detection result before asking. The preview uses schema defaults for settings outside the recommendation. Existing values for those settings carry over when saving.
+Show 3–6 lines from the preview and the detection result before asking. The preview shows the config that accepting will save, including retained settings and schema defaults for any remaining gaps.
 
 - Enabled engines, chosen Gemini CLI if enabled, and the default helper, reviewer and fallback order.
 - Quota ceilings, the mid-run watchdog and the concurrent run limits for enabled external engines.
 - Search model, normal and retry effort, the Opus attempt and the retry limit.
-- Whether the lean helper and guard exceptions are enabled.
+- New-chat mode, whether the lean helper is enabled, and any configured guard exceptions.
 
 If the preview succeeds, ask **Use the recommended setup?** using the existing per-tool method below. Show these two options in order.
 
 1. **Yes, recommended (Recommended)**
 2. **Adjust each setting**
 
-On **Yes, recommended (Recommended)**, run `node scripts/config.cjs --recommended --write` with the same `--detect <file.json>` used for the preview. Validate with `node scripts/config.cjs --validate "<printed path>"` and report that path. Use the validated settings for the one-screen summary and follow the applicable agent and hook steps below. Verify an existing hook in place and provide registration instructions only when it is missing.
+On **Yes, recommended (Recommended)**, follow the finish steps below in order. In step 1, save with `node scripts/config.cjs --recommended --write` using the same `--detect <file.json>` as the preview, then validate and report the printed path. Verify an existing hook in place and provide registration instructions only when it is missing.
 
 If they choose **Adjust each setting**, confirm or correct the detection findings and ask the original rounds below.
 
@@ -91,7 +91,7 @@ Always show the default value that will be used if the user skips a question, an
 
 ## Finish: write config, optional lean agent, install hook, and verify
 
-1. After the full interview, merge the answers into the shared config, retaining other skills' settings. Use `node scripts/config.cjs --write <json>` to save it and `node scripts/config.cjs --validate "<printed path>"` to validate it. Example: `examples/engine-switch.config.json`.
+1. After the full interview, merge the answers into the shared config, retaining other skills' settings, and save with `node scripts/config.cjs --write <json>`. On the recommended path, use the save command above. On either path, validate with `node scripts/config.cjs --validate "<printed path>"`. Example: `examples/engine-switch.config.json`.
 2. If the user opted into `leanHelper.enabled: true`, copy `agents/helper.md` to `~/.claude/agents/helper.md` (or `<repo>/.claude/agents/helper.md`) and remind them that only new chats (or after `/clear`) will see `helper`.
 3. Show a one-screen summary of the model-routing rules and engine-switch defaults.
 4. Ask the user to add the `PreToolUse` hook to `~/.claude/settings.json` (or `.claude/settings.json` in the repo), replacing `<skill-dir>` with the absolute path to this skill.

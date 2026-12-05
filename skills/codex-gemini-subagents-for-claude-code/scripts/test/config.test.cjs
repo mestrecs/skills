@@ -336,7 +336,7 @@ test('detect reports connectors across engines and claudeOnly against selected h
 const signedIn = { installed: true, authed: true };
 for (const [label, detected, engines, geminiCli] of [
   ['all installed and signed-in engines', { claude: signedIn, codex: signedIn, gemini: signedIn, agy: signedIn }, ['codex', 'gemini', 'claude'], 'gemini'],
-  ['Claude alone when other engines are unavailable', { claude: { installed: true, authed: false }, codex: { installed: true, authed: false }, gemini: { installed: false, authed: true } }, ['claude'], 'gemini'],
+  ['Claude alone when its sign-in state is unknown', { claude: { installed: true }, codex: { installed: true, authed: false }, gemini: { installed: false, authed: true } }, ['claude'], 'gemini'],
   ['Antigravity when Gemini CLI is signed out', { claude: signedIn, gemini: { installed: true, authed: false }, agy: signedIn }, ['gemini', 'claude'], 'agy'],
 ]) {
   test('--recommended selects ' + label + ' and passes --validate', (t) => {
@@ -383,10 +383,8 @@ function recommendationFixture(t, input) {
 for (const [label, detection, message] of [
   ['malformed detection', '{"engines": fixture-private-value', 'detection file must be a JSON object'],
   ['missing engines', JSON.stringify({}), 'detection JSON must include engines'],
-  ['no eligible engine', JSON.stringify({ engines: {
-    claude: { installed: false, authed: true },
-    codex: { installed: true, authed: false },
-    gemini: { installed: false, authed: true },
+  ['signed-out Claude alone', JSON.stringify({ engines: {
+    claude: { installed: true, authed: false },
   } }), 'No engine is installed and logged in. Install or log in to one, or choose Adjust each setting.'],
 ]) {
   test('--recommended rejects ' + label + ' with a single diagnostic', (t) => {
@@ -402,14 +400,14 @@ for (const [label, detection, message] of [
 }
 
 test('--recommended --write creates and overlays config with stable bytes', (t) => {
-  const detection = {engines: { claude: { installed: true, authed: false } } };
+  const detection = { engines: { claude: { installed: true } } };
   const { temp, configFile, detectFile, run, runRecommended } = recommendationFixture(t, JSON.stringify(detection));
   const write = () => run('--recommended', '--write', '--detect', detectFile).trim();
   assert.strictEqual(write(), configFile);
   const recommended = {
     engines: ['claude'], defaults: { helper: 'claude', reviewer: 'claude' }, fallback: ['claude'],
   };
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(configFile, 'utf8')), recommended);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(configFile, 'utf8')), cfgMod.mergeDeep(cfgMod.DEFAULTS, recommended));
 
   const existing = {
     newChatsMode: 'all-chats',
@@ -424,8 +422,10 @@ test('--recommended --write creates and overlays config with stable bytes', (t) 
   fs.writeFileSync(configFile, before, 'utf8');
   const preview = runRecommended();
   assert.strictEqual(preview.status, 0);
-  assert.strictEqual(JSON.parse(preview.stdout).otherSkill, undefined);
-  assert.strictEqual(preview.stdout.includes('fixture-only'), false);
+  const previewConfig = JSON.parse(preview.stdout);
+  assert.strictEqual(previewConfig.newChatsMode, 'all-chats');
+  assert.deepStrictEqual(previewConfig.guard.toolExceptions, ['fixture-tool']);
+  assert.strictEqual(previewConfig.gemini.cli, 'agy');
   assert.strictEqual(fs.readFileSync(configFile, 'utf8'), before);
 
   const staged = configFile + '.lock';
@@ -440,11 +440,12 @@ test('--recommended --write creates and overlays config with stable bytes', (t) 
 
   assert.strictEqual(write(), configFile);
   const saved = fs.readFileSync(configFile);
-  assert.deepStrictEqual(JSON.parse(saved.toString('utf8')), {
+  assert.strictEqual(saved.toString('utf8'), preview.stdout);
+  assert.deepStrictEqual(previewConfig, cfgMod.mergeDeep(cfgMod.DEFAULTS, {
     ...existing,
     ...recommended,
     defaults: { ...existing.defaults, ...recommended.defaults },
-  });
+  }));
   run('--validate', configFile);
   assert.strictEqual(write(), configFile);
   assert.deepStrictEqual(fs.readFileSync(configFile), saved);
