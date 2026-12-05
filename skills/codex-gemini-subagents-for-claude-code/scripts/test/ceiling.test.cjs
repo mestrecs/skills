@@ -63,10 +63,11 @@ test('checkQuota respects percent-or-error, error-only, and sharedAccount shareP
 });
 
 test('quota detector requires provider error language', () => {
-  for (const message of ['HTTP 429', 'rate limit exceeded', 'Quota exceeded', 'usage limit reached', 'RESOURCE_EXHAUSTED']) {
+  for (const message of ['HTTP 429', 'rate limit exceeded', 'Quota exceeded', 'usage limit reached', 'RESOURCE_EXHAUSTED',
+    'ERROR: Your workspace is out of credits. Add credits to continue.', 'Your credit balance is too low']) {
     assert.equal(ceil.looksLikeQuotaError(message), true);
   }
-  for (const message of ['line 429', 'quota configuration', 'about the usage limit', 'rate limit settings']) {
+  for (const message of ['line 429', 'quota configuration', 'about the usage limit', 'rate limit settings', 'buy more credits']) {
     assert.equal(ceil.looksLikeQuotaError(message), false);
   }
 });
