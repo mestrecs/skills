@@ -175,7 +175,7 @@ test('--recommended --write creates and overlays config with stable bytes', (t) 
     helpers: { ...existing.helpers, ...recommended.helpers },
   }));
   run('--validate', configFile);
-  assert.strictEqual(write(), configFile);
+  assert.strictEqual(real(write()), real(configFile));
   assert.deepStrictEqual(fs.readFileSync(configFile), saved);
   assert.strictEqual(fs.existsSync(staged), false);
 
