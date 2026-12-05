@@ -1,6 +1,6 @@
 # First-run setup
 
-Run only when `.parallel-pr.json` does not exist at the repo root. Goal: write that file with as few questions as possible. Never ask for a password, key or token in the chat, and never open `.env`.
+Run this setup when `.parallel-pr.json` is missing at the repo root. Existing projects can use the guard installation step directly. Never ask for a password, key or token in the chat, and never open `.env`.
 
 ## Step 0: detect
 
@@ -27,13 +27,14 @@ Show 3–6 lines from the preview and the detection result before asking. The pr
 - Reviewer and helper order and quota ceilings for enabled external reviewers.
 - Review rule and the paths that require review. For the critical-path rule with an empty list, say "Required review: none, no critical paths set."
 - Concurrent test and review slots and the deploy mode.
+- Installed CLIs that will get the git guard.
 
 If the preview succeeds, ask **Use the recommended setup?** using the existing per-tool method below. Show these two options in order.
 
 1. **Yes, recommended (Recommended)**
 2. **Adjust each setting**
 
-On **Yes, recommended (Recommended)**, run `node scripts/config.cjs --recommended --write` with the same `--detect <file.json>` used for the preview. Validate with `node scripts/config.cjs --validate "<printed path>"` and report that path. Show the one-screen summary from the saved settings and ask the person to commit the config.
+On **Yes, recommended (Recommended)**, run `node scripts/config.cjs --recommended --write` with the same `--detect <file.json>` used for the preview. Validate with `node scripts/config.cjs --validate "<printed path>"` and report that path. Then install the git guard as described in **Finish**, show the one-screen summary from the saved settings, and ask the person to commit the config.
 
 If they choose **Adjust each setting**, confirm or correct the detection findings and ask the original rounds below.
 
@@ -58,7 +59,11 @@ If review is required for critical paths, also ask for the glob list (migrations
 - **VPS:** host, user, path; then Actions or SSH; health URL; restart window (for example `03:00-05:30`) and timezone. Test the connection once, read-only (a command like `echo ok`), using the person's existing key setup. Never ask for a password in the chat.
 - **Command deploy:** which command, and the health URL.
 
-Finish by writing the file, showing a one-screen summary (engines, review rule, deploy, slots), and asking the person to commit `.parallel-pr.json`.
+## Finish
+
+1. Write `.parallel-pr.json` at the repo root and validate it with `node scripts/config.cjs --validate <repo-root>/.parallel-pr.json`.
+2. **Install the git guard for the detected tools.** Use `node scripts/config.cjs --install-guard --tools <comma-separated-installed-CLIs>`. Include each Claude, Codex and Gemini CLI whose detection result has `installed: true`, regardless of reviewer selection. Skip when none were detected. The installer merges the project hooks and preserves unrelated settings. Codex users review and trust the hook in `/hooks`. See [Git guard](guard.md).
+3. Show the engines, review rule, deploy mode, slots and guard installation result in one screen. Ask the person to commit `.parallel-pr.json`.
 
 ## How to ask, per tool
 
@@ -81,6 +86,7 @@ Finish by writing the file, showing a one-screen summary (engines, review rule, 
 | `linkDependencies` | Folders linked into each worktree (junction or symlink). List them in `.gitignore` without a trailing slash (`node_modules`, not `node_modules/`). |
 | `testCommand` | The full suite as one command string, a list of command strings, or null. Delivery runs every listed command within one queue slot and prints all command failures together with the full log path under `~/.parallel-pr/suite-logs/`. |
 | `quickCheckCommand` | A fast check before the suite and push, or null. |
+| `guard.rules` | `basePush`, `noVerify`, `manualPrMerge` and `mainCheckout`. All default to `true`. Set any one to `false` to disable it. See [Git guard](guard.md). |
 | `parallel.suiteSlots` | Suites at once on this machine. `stuckSuiteMinutes`: a slot older than this is stale. `minFreeMemoryGB`: do not start below this. |
 | `review.requiredFor` | `always`, `critical` or `never`. |
 | `review.criticalPaths` | Globs that trigger review. |

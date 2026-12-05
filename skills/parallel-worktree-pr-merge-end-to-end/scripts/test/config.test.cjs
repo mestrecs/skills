@@ -8,6 +8,21 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const h = require('./_helpers.cjs');
 const cfgMod = require('../config.cjs');
 
+let configDir;
+test.before(() => {
+  configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'config-test-'));
+  const globalConfig = path.join(configDir, 'gitconfig');
+  fs.writeFileSync(globalConfig, '');
+  delete process.env.GIT_CONFIG;
+  delete process.env.GIT_CONFIG_COUNT;
+  delete process.env.GIT_CONFIG_PARAMETERS;
+  process.env.GIT_CONFIG_GLOBAL = globalConfig;
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+});
+test.after(() => {
+  if (configDir) fs.rmSync(configDir, { recursive: true, force: true });
+});
+
 const valid = () => cfgMod.mergeDeep(cfgMod.DEFAULTS, { repo: 'acme/widgets' });
 
 test('defaults plus a repo are valid', () => {
@@ -34,6 +49,10 @@ test('validateConfig catches the mistakes that matter', () => {
   assert.ok(bad({ deploy: { restartWindow: '3am' } }).length);
   assert.ok(bad({ timezone: 'Mars/Base' }).length);
   assert.ok(bad({ linkDependencies: ['../secret'] }).length);
+  assert.ok(bad({ guard: null }).length);
+  assert.ok(bad({ guard: { rules: null } }).length);
+  assert.ok(bad({ guard: { rules: { basePush: 'false' } } }).length);
+  assert.ok(bad({ guard: { rules: { typo: false } } }).length);
   assert.ok(bad({ parallel: { suiteSlots: 0 } }).length);
 });
 
@@ -83,6 +102,7 @@ for (const [label, repoSettings, detected, engines] of [
       review: { ...cfgMod.DEFAULTS.review, engines },
       helpers: { ...cfgMod.DEFAULTS.helpers, engines },
     });
+    assert.deepStrictEqual(cfg.guard.rules, { basePush: true, noVerify: true, manualPrMerge: true, mainCheckout: true });
     assert.deepStrictEqual(cfgMod.validateConfig(cfg), []);
     fs.writeFileSync(configFile, output);
     assert.strictEqual(run('--validate', configFile), '');

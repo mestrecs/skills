@@ -1,10 +1,18 @@
 'use strict';
 // Reads and validates .parallel-pr.json. CLI: node config.cjs [--dir <path>]  (prints the resolved config)
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const { git, parseFlags } = require('./common.cjs');
+const { createHash, randomUUID } = require('node:crypto');
+const { git, engineRun, parseFlags, tryCreateLock, releaseLock, sleepSync } = require('./common.cjs');
 
 const CONFIG_FILE = '.parallel-pr.json';
+const GUARD_RULES = { basePush: true, noVerify: true, manualPrMerge: true, mainCheckout: true };
+const GUARD_HOOKS = {
+  claude: { file: '.claude/settings.json', event: 'PreToolUse', matcher: 'Bash' },
+  codex: { file: '.codex/hooks.json', event: 'PreToolUse', matcher: 'Bash|shell' },
+  gemini: { file: '.gemini/settings.json', event: 'BeforeTool', matcher: 'run_shell_command' },
+};
 
 const DEFAULTS = {
   version: 1,
@@ -15,6 +23,7 @@ const DEFAULTS = {
   linkDependencies: ['node_modules'],
   testCommand: null,
   quickCheckCommand: null,
+  guard: { rules: GUARD_RULES },
   parallel: { suiteSlots: 2, stuckSuiteMinutes: 15, minFreeMemoryGB: 2 },
   review: {
     requiredFor: 'critical',
@@ -73,6 +82,11 @@ function validateConfig(cfg) {
   const commands = Array.isArray(cfg.testCommand) ? cfg.testCommand : [cfg.testCommand];
   if (cfg.testCommand !== null && (!commands.length || commands.some((cmd) => typeof cmd !== 'string' || !cmd.trim()))) {
     e.push('testCommand must be null, a command string, or a non-empty list of command strings');
+  }
+  if (!isObj(cfg.guard) || !isObj(cfg.guard.rules)) {
+    e.push('guard.rules must be an object');
+  } else if (Object.entries(cfg.guard.rules).some(([rule, enabled]) => !Object.hasOwn(GUARD_RULES, rule) || typeof enabled !== 'boolean')) {
+    e.push('guard.rules accepts booleans for basePush, noVerify, manualPrMerge and mainCheckout');
   }
   const p = cfg.parallel || {};
   if (!Number.isInteger(p.suiteSlots) || p.suiteSlots < 1) e.push('parallel.suiteSlots must be an integer >= 1');
@@ -221,7 +235,102 @@ function writeRecommended(dest, recommendation) {
   return dest;
 }
 
+function guardCommand() {
+  const script = path.join(__dirname, 'hooks', 'git-guard.cjs');
+  const quoted = process.platform === 'win32'
+    ? script.replace(/\\/g, '/')
+    : script.replace(/[\\"$`]/g, '\\$&');
+  return 'node "' + quoted + '"';
+}
+
+function guardSettings(root, { file, event, matcher }) {
+  const target = path.join(root, file);
+  if ([path.dirname(target), target].some((entry) => fs.lstatSync(entry, { throwIfNoEntry: false })?.isSymbolicLink())) {
+    throw new Error(file + ' must be a project-local settings file');
+  }
+  let settings = {};
+  try {
+    settings = JSON.parse(fs.readFileSync(target, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw new Error(file + ' must be readable JSON');
+  }
+  if (!isObj(settings) || (Object.hasOwn(settings, 'hooks') && !isObj(settings.hooks)) ||
+      (settings.hooks && Object.hasOwn(settings.hooks, event) && !Array.isArray(settings.hooks[event]))) {
+    throw new Error(file + ' must contain a settings object with a hooks.' + event + ' array when present');
+  }
+  const hooks = settings.hooks ??= {};
+  const groups = hooks[event] ??= [];
+  const command = guardCommand();
+  if (groups.some((group) => Array.isArray(group?.hooks) && group.hooks.some((hook) => (
+    hook?.type === 'command' && hook.command === command
+  )))) return null;
+  groups.push({ matcher, hooks: [{ type: 'command', command }] });
+  return { target, file, settings };
+}
+
+function writeGuardSettings({ target, file, settings }) {
+  const folder = path.dirname(target);
+  const staged = path.join(folder, '.parallel-pr-guard-' + randomUUID() + '.tmp');
+  let created = false;
+  try {
+    fs.mkdirSync(folder, { recursive: true });
+    const fd = fs.openSync(staged, 'wx', 0o600);
+    created = true;
+    try {
+      fs.writeFileSync(fd, JSON.stringify(settings, null, 2) + '\n');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(staged, target);
+  } catch (error) {
+    throw new Error('could not install git guard in ' + file + ' (' + (error.code || 'write failed') + ')');
+  } finally {
+    if (created) fs.rmSync(staged, { force: true });
+  }
+}
+
+function installGuard(argv) {
+  const { flags, rest } = parseFlags(argv, { tools: 'string' });
+  const requested = flags.tools?.split(',').map((tool) => tool.trim());
+  if (rest.length || requested?.some((tool) => !Object.hasOwn(GUARD_HOOKS, tool))) {
+    throw new Error('usage: config.cjs --install-guard [--tools claude,codex,gemini]');
+  }
+  const root = mainRoot(process.cwd());
+  const tools = [...new Set(requested || Object.keys(GUARD_HOOKS).filter(
+    (tool) => engineRun(tool, ['--version'], { timeout: 15000 }).status === 0,
+  ))];
+  if (!tools.length) {
+    console.log('No supported CLI detected for git guard installation.');
+    return;
+  }
+  const identity = process.platform === 'win32' ? root.toLowerCase() : root;
+  const lockId = createHash('sha256').update(identity).digest('hex');
+  const lock = path.join(os.tmpdir(), 'parallel-pr-guard-' + lockId + '.lock');
+  const deadline = Date.now() + 8000;
+  while (!tryCreateLock(lock, {}, 0)) {
+    if (Date.now() >= deadline) throw new Error('git guard installation is busy. Retry --install-guard.');
+    sleepSync(50);
+  }
+  try {
+    const updates = tools.map((tool) => guardSettings(root, GUARD_HOOKS[tool])).filter(Boolean);
+    for (const update of updates) writeGuardSettings(update);
+    console.log('Git guard configured for ' + tools.join(', ') + '.');
+  } finally {
+    releaseLock(lock);
+  }
+}
+
 function main(argv) {
+  if (argv[0] === '--install-guard') {
+    try {
+      installGuard(argv.slice(1));
+      return 0;
+    } catch (e) {
+      console.error(e.message);
+      return 2;
+    }
+  }
   if (argv[0] === '--recommended' || argv[0] === '--validate') {
     try {
       if (argv[0] === '--validate') {

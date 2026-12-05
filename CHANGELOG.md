@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added a project git guard for Claude Code, Codex CLI and Gemini CLI to protect the base branch and main checkout, require Git verification and route PR merges through delivery. Setup merges the hook into detected CLIs' project settings. Each rule can be disabled in `.parallel-pr.json`.
 - All four skills start setup with "Use the recommended setup?" and a preview based on detected tools. Accepting uses the existing defaults and proceeds to the finish steps. The full setup interview is available under "Adjust each setting".
 
 ## v0.3.0

@@ -26,6 +26,7 @@ Use it when two or more chats (or a chat and a human) may touch the same repo at
 | You want to | Run | Exit codes |
 | --- | --- | --- |
 | Check the environment (read-only) | `node scripts/detect.cjs` | 0 |
+| Install the project's git guard | `node scripts/config.cjs --install-guard [--tools claude,codex,gemini]` | 0, 2 |
 | Start a task in its own worktree | `node scripts/worktree.cjs new <task-slug>` | 0 path printed, 2 error |
 | List or remove worktrees | `node scripts/worktree.cjs list` / `remove <slug> [--delete-branch]` | 0, 2 |
 | Run any heavy command through the queue | `node scripts/test-queue.cjs [--timeout <s>] -- <command...>` | the command's own, 124 gave up waiting |
@@ -43,6 +44,7 @@ If `.parallel-pr.json` is missing at the repo root, set up first. Question wordi
    - Reviewer and helper order and quota ceilings for enabled external reviewers.
    - Review rule and the paths that require review. For the critical-path rule with an empty list, say "Required review: none, no critical paths set."
    - Concurrent test and review slots and the deploy mode.
+   - Detected CLIs that will get the git guard.
 
    If the preview succeeds, ask **Use the recommended setup?** with **Yes, recommended (Recommended)** and **Adjust each setting** using the existing per-tool asking method below. If no engine qualifies, give the CLI message and offer **Adjust each setting**.
 
@@ -53,7 +55,9 @@ If `.parallel-pr.json` is missing at the repo root, set up first. Question wordi
    - Codex or Gemini: model, effort, quota caps (`maxWindowPct`, `maxWeekPct`) and whether the account is shared. If the CLI is missing, give the install link. Codex has no separate login command: run `codex` and pick a sign-in method.
    - Platform deploy: the health URL. VPS: host, user, path, GitHub Actions or SSH, health URL, restart window; test the connection once, read-only. Command deploy: the command and the health URL.
    - Never ask for a password, key or token in the chat.
-5. After the full interview, write `.parallel-pr.json` (example: `examples/parallel-pr.config.json`). On either path, show a one-screen summary and let the person commit the config. Make sure `.gitignore` lists `node_modules` **without a trailing slash**, because inside a worktree it is a link, and `node_modules/` does not match a link.
+5. After the full interview, write `.parallel-pr.json` (example: `examples/parallel-pr.config.json`). Make sure `.gitignore` lists `node_modules` **without a trailing slash**, because inside a worktree it is a link, and `node_modules/` does not match a link.
+   - On either path, **install the git guard for the detected tools**: `node scripts/config.cjs --install-guard --tools <comma-separated-installed-CLIs>` with the tools from step 1. Skip this step when none were detected. The installer preserves existing hooks. Point Codex users to `/hooks` to review and trust it.
+   - On either path, show a one-screen summary, including the guard installation result, and let the person commit the config.
 
 How to ask, per tool:
 
@@ -81,7 +85,7 @@ How to ask, per tool:
 | 6 | Tests red | Find the cause. Never retry until green. |
 | 7 | Merge lock busy past `--max-wait` (default 900 s) | Run again later; start the next task meanwhile. |
 
-Docs-only changes go straight to the base branch when `docsDirectToBase` is true (and skip review).
+When `docsDirectToBase` is true, `deliver.cjs` sends docs-only changes straight to the base branch and skips review.
 
 Set `testCommand` to a command string or a list of commands. The queue runs all commands in one slot even if one fails, then lists failures together and prints the path to the full redacted log. The delivery record in `~/.parallel-pr/queue.jsonl` includes stage timings, reviewer engine and fix commit time when available, and counts of BLOCKs and distinct reviewed heads.
 
@@ -116,8 +120,16 @@ Use `--body -` to read the PR description from stdin. Use `--squash` to request 
 ## Where to read more
 
 - `references/method.md`: the full method, each rule with the reason it exists.
+- `references/guard.md`: shell guard rules, installation and per-rule switches.
 - `references/setup.md`: setup questions, config schema, links.
 - `references/reviewers.md`: Claude, Codex and Gemini as reviewer and helper, quota file, environment hooks.
 - `references/deploy.md`: what happens after the merge, health check, restart window.
 
 Tools and docs: [GitHub CLI](https://cli.github.com/), [Codex CLI](https://developers.openai.com/codex/cli), [Gemini CLI](https://geminicli.com/docs/), [Agent Skills format](https://agentskills.io).
+
+## Which guard runs where
+
+| Hook | CLI | What it checks |
+| --- | --- | --- |
+| `git-guard` | Claude Code, Codex, Gemini | Shell Git commands and direct PR merges in configured repositories. |
+| `engine-guard`, `model-router` | Claude Code only | They police Claude's own subagent tool, which only Claude Code provides. |

@@ -181,7 +181,14 @@ npx skills add mestrecs/skills -a cursor
 Or copy the folder to `<your-repo>/.cursor/skills/` or `~/.cursor/skills/`. Cursor also reads `.claude/skills/` and `.agents/skills/`. Invoke it with `/parallel-worktree-pr-merge-end-to-end`.
 </details>
 
-On first use the skill finds no `.parallel-pr.json`, inspects your setup, asks a few questions (who reviews, where it goes live, how many chats at once) and writes the file for you to commit.
+On first use the skill inspects your setup, writes `.parallel-pr.json` for you to commit and installs the project git guard for the detected CLIs when you accept setup. [Git guard installation and rules](skills/parallel-worktree-pr-merge-end-to-end/references/guard.md)
+
+## Which guard runs where
+
+| Hook | CLI | What it checks |
+| --- | --- | --- |
+| `git-guard` | Claude Code, Codex, Gemini | Shell Git commands and direct PR merges in configured repositories. |
+| `engine-guard`, `model-router` | Claude Code only | They police Claude's own subagent tool, which only Claude Code provides. |
 
 ## Why this exists
 
