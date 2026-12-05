@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "forge": "github",
   "repo": "owner/name",
   "baseBranch": "main",
   "docsDirectToBase": false,

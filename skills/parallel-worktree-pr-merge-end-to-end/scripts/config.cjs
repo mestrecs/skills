@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 const { createHash, randomUUID } = require('node:crypto');
 const { git, engineRun, parseFlags, tryCreateLock, releaseLock, sleepSync } = require('./common.cjs');
+const { originRemote, validGitLabRepo, detectForge, glabClient } = require('./forge-host.cjs');
 
 const CONFIG_FILE = '.parallel-pr.json';
 const GUARD_RULES = { basePush: true, noVerify: true, manualPrMerge: true, mainCheckout: true };
@@ -16,6 +17,7 @@ const GUARD_HOOKS = {
 
 const DEFAULTS = {
   version: 1,
+  forge: 'github',
   repo: null,
   baseBranch: 'main',
   docsDirectToBase: false,
@@ -75,7 +77,10 @@ function validTimezone(tz) {
 function validateConfig(cfg) {
   const e = [];
   if (cfg.version !== 1) e.push('version must be 1');
-  if (typeof cfg.repo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(cfg.repo)) e.push('repo must look like owner/name');
+  if (!['github', 'gitlab'].includes(cfg.forge)) e.push('forge must be github or gitlab');
+  if (cfg.forge === 'gitlab') {
+    if (!validGitLabRepo(cfg.repo)) e.push('repo must be the GitLab namespace/project path');
+  } else if (typeof cfg.repo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(cfg.repo)) e.push('repo must look like owner/name');
   if (typeof cfg.baseBranch !== 'string' || !/^[\w./-]+$/.test(cfg.baseBranch) || cfg.baseBranch.startsWith('-')) e.push('baseBranch is not a safe branch name');
   if (typeof cfg.worktreeDir !== 'string' || !cfg.worktreeDir) e.push('worktreeDir must be a non-empty string');
   if (!Array.isArray(cfg.linkDependencies) || cfg.linkDependencies.some((d) => typeof d !== 'string' || d.startsWith('/') || d.includes('..'))) e.push('linkDependencies must be relative paths inside the repo');
@@ -103,6 +108,7 @@ function validateConfig(cfg) {
   }
   const d = cfg.deploy || {};
   if (!['none', 'platform', 'vps-actions', 'vps-ssh', 'command'].includes(d.mode)) e.push('deploy.mode is not valid');
+  if (d.mode === 'vps-actions' && cfg.forge === 'gitlab') e.push('deploy.mode vps-actions is GitHub-only');
   if (d.mode === 'command' && !d.command) e.push('deploy.command is required when mode is command');
   if (d.mode === 'vps-ssh') {
     const s = d.ssh || {};
@@ -142,6 +148,9 @@ function loadConfig(root) {
   }
   const user = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   const cfg = mergeDeep(DEFAULTS, user);
+  if (!Object.hasOwn(user, 'forge')) {
+    cfg.forge = detectForge(originRemote(git, root), undefined, glabClient('PARALLEL_PR_GLAB', root)).forge;
+  }
   const errors = validateConfig(cfg);
   if (errors.length) {
     const err = new Error('invalid ' + CONFIG_FILE + ':\n - ' + errors.join('\n - '));
@@ -162,7 +171,7 @@ function loadConfigOrDefaults(cwd) {
 
 // "../<repo>-wt" -> absolute folder next to the main checkout.
 function resolveWorktreeDir(mainRootPath, cfg) {
-  const name = cfg.repo ? cfg.repo.split('/')[1] : path.basename(mainRootPath);
+  const name = cfg.repo ? cfg.repo.split('/').at(-1) : path.basename(mainRootPath);
   return path.resolve(mainRootPath, cfg.worktreeDir.replace(/<repo>/g, name));
 }
 
@@ -174,6 +183,7 @@ function recommendedSettings(detection) {
   ));
   if (!engines.length) throw new Error('No engine is installed and logged in. Install or log in to one, or choose Adjust each setting.');
   return {
+    ...(detection.forge && { forge: detection.forge }),
     ...(detection.repo && { repo: detection.repo }),
     ...(detection.baseBranch && { baseBranch: detection.baseBranch }),
     ...(detection.testCommand && { testCommand: detection.testCommand }),

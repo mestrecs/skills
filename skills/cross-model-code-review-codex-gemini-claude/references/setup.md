@@ -10,13 +10,18 @@ Run:
 node scripts/detect.cjs
 ```
 
-It prints JSON with `os`, `node`, `configExists`, `hookConfigured`, `gh` (`installed`, `authed`), and `engines` (`claude`, `codex`, `gemini`, `agy` — each with `installed`, `version`, `authed`). Show the findings. For engine CLIs, a settings folder suggests prior setup and does not prove current authentication.
+It prints OS, Node version, config and hook status, the detected forge and project, and version and sign-in status for the selected forge CLI and review engines. An engine's settings folder indicates prior setup.
 
 If a selected CLI is missing or not signed in, show its official link and command:
 - **Codex CLI**: [Codex CLI docs](https://developers.openai.com/codex/cli) (run `codex` and pick a sign-in method)
 - **Gemini CLI**: [Gemini CLI docs](https://geminicli.com/docs/), install with `npm install -g @google/gemini-cli` (API-key and enterprise accounts since 18 June 2026; consumer Google sign-ins use the Antigravity CLI `agy`)
 - **Claude Code**: [Claude Code docs](https://docs.claude.com/en/docs/claude-code)
 - **GitHub CLI (`gh`)**: [GitHub CLI](https://cli.github.com/), sign in with `gh auth login` (only needed for `--pr <n>`)
+- **GitLab CLI (`glab`)** sign in with `glab auth login --hostname <origin-host>` for `--pr <n>` on GitLab. [GitLab CLI](https://gitlab.com/gitlab-org/cli)
+
+`--pr <n>` reviews a pull request (merge request on GitLab). This uses `origin` to select GitHub, GitLab.com or a self-managed host authenticated in `glab`, with GitHub as the fallback. Set `{ "forge": "gitlab" }` or `{ "forge": "github" }` in the project's `.engine-switch.json` to override detection. GitLab uses the full `group/subgroup/project` path from `origin`, or from `--repo` when supplied. The host comes from `origin` and the login comes from `glab`.
+
+GitLab metadata comes from `glab api projects/<encoded-project>/merge_requests/<iid> --hostname <origin-host> --method GET`, using the `glab` 1.58.0 CLI contract. The review diff comes from the local checkout after confirming its SHA matches the MR. [GitLab API CLI help](https://docs.gitlab.com/cli/api/) · [GitLab merge requests API](https://docs.gitlab.com/api/merge_requests/)
 
 ## Step 1: Choose the setup
 
@@ -24,12 +29,12 @@ Capture the detection JSON from Step 0 in an OS temp file. Run `node scripts/con
 
 Claude qualifies when installed and its sign-in status is true or unknown. Other engines must be installed and signed in. If no engine qualifies, show the CLI message and offer **Adjust each setting**. Prefer the default `gemini` CLI and use `agy` when it is the only signed-in Gemini CLI.
 
-Show 3–6 lines from the preview and the detection result before asking. The preview shows the config that accepting will save, including retained settings and schema defaults for any remaining gaps.
+Show 3–6 lines from the preview and the detection result before asking. The preview includes retained settings and schema defaults. It also shows the detected forge for this project. A global recommended write saves the engine settings and leaves forge detection active for each project.
 
 - Enabled engines, chosen Gemini CLI if enabled, and the default reviewer and review order.
 - Short-window and weekly quota ceilings and whether the mid-run watchdog is on.
 - Concurrent reviews per engine and the review timeout.
-- GitHub CLI sign-in status if the user needs PR reviews.
+- Forge CLI sign-in status if the user needs pull request or merge request reviews.
 - New-chat mode and any configured guard exceptions.
 
 If the preview succeeds, ask **Use the recommended setup?** using the existing per-tool method below. Show these two options in order.

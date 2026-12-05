@@ -20,6 +20,7 @@ const {
 } = require('./ceiling.cjs');
 const { readChatKey } = require('./engine-switch.cjs');
 const { spawnCli, spawnCliSync, killTree } = require('./cli-process.cjs');
+const { createForge } = require('./forge.cjs');
 const { BLOCK_LIMIT, SEPARATION_REQUIRED, parseSeparation, reviewHistory, roundInstructions } = require('./review-round.cjs');
 
 const GIT_VARS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR'];
@@ -33,6 +34,7 @@ const SECRET_VALUE_PATTERNS = [
   /\bsk-[A-Za-z0-9_-]{20,}/,
   /\b(ghp|gho)_[A-Za-z0-9]{20,}/,
   /\bgithub_pat_[A-Za-z0-9_]{20,}/,
+  /\bglpat-[A-Za-z0-9_-]{20,}/,
   /-----BEGIN [A-Z ]*PRIVATE KEY/,
   /\bAKIA[0-9A-Z]{16}/,
   /\bxox[abp]-[A-Za-z0-9-]{8,}/,
@@ -403,13 +405,6 @@ function gitOut(dir, args) {
   const r = git(dir, args);
   if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + (r.stderr || r.stdout).trim());
   return r.stdout.trim();
-}
-
-function gh(args, opts) {
-  const stub = process.env.ENGINE_SWITCH_GH;
-  if (!stub) return runSync('gh', args, opts);
-  const result = spawnCliSync(stub, args, { ...opts, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-  return { status: result.status, stdout: result.stdout || '', stderr: result.stderr || '' };
 }
 
 function getBinStub(bin) {
@@ -820,30 +815,22 @@ async function main(argv) {
   }
 
   if (flags.pr) {
-    const ghArgs = ['pr', 'view', flags.pr];
-    if (flags.repo) ghArgs.push('--repo', flags.repo);
-    ghArgs.push('--json', 'headRefOid,headRefName,baseRefName,title,body');
-    const view = gh(ghArgs, { cwd: dir });
-    if (view.status !== 0) {
-      console.error('[review] could not read PR #' + flags.pr + ': ' + (view.stderr || view.stdout).trim());
-      return 1;
-    }
     let pr;
     try {
-      pr = JSON.parse(view.stdout);
-    } catch (_) {
-      console.error('[review] invalid JSON from gh pr view');
+      pr = createForge(dir, cfg.forge, flags.repo, { env: cleanEnv() }).viewPr(flags.pr);
+    } catch (error) {
+      console.error('[review] could not read PR #' + flags.pr + ': ' + error.message);
       return 1;
     }
     const localHead = originalHead;
-    if (localHead !== pr.headRefOid) {
-      console.error('[review] local HEAD (' + localHead.slice(0, 8) + ') does not match PR head (' + String(pr.headRefOid).slice(0, 8) + '); sync/push first');
+    if (localHead !== pr.headSha) {
+      console.error('[review] local HEAD (' + localHead.slice(0, 8) + ') does not match PR head (' + String(pr.headSha).slice(0, 8) + '); sync/push first');
       return 1;
     }
     title = pr.title || '';
     body = pr.body || '';
     if (!baseRef) {
-      baseRef = resolveDiffBase(dir, 'origin/' + (pr.baseRefName || 'main'));
+      baseRef = resolveDiffBase(dir, 'origin/' + (pr.baseBranch || 'main'));
       if (!baseRef) throw new Error('PR base commit not available locally');
     }
   } else {

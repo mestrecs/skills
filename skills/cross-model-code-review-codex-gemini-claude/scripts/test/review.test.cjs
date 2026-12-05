@@ -196,7 +196,7 @@ test('buildReviewCommand builds expected CLI args for codex, gemini, agy, and cl
   assert.deepStrictEqual(cl.args, ['-p', '--output-format', 'json', '--permission-mode', 'acceptEdits', '--model', 'sonnet', '--effort', 'medium']);
 });
 
-test('PR review with fake codex commits reviewer fix and writes reviews/REVIEW-PR<n>.md for new head', () => {
+for (const forge of ['github', 'gitlab']) test(forge + ' PR review with fake codex commits reviewer fix and writes reviews/REVIEW-PR<n>.md for new head', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'es-rev-pr-'));
   const home = path.join(tmp, 'home');
   fs.mkdirSync(home, { recursive: true });
@@ -212,6 +212,17 @@ console.log(JSON.stringify({
   body: "Author says everything works"
 }));
 `);
+  const fakeGlab = path.join(tmp, 'fake-glab.cjs');
+  if (forge === 'gitlab') {
+    const remote = 'https://gitlab.com/acme/division/billing.git';
+    git(repo, ['config', 'remote.origin.url', remote]);
+    fs.writeFileSync(fakeGlab, `'use strict';
+const assert = require('node:assert/strict');
+assert.deepEqual(process.argv.slice(2), ['api', 'projects/acme%2Fdivision%2Fbilling/merge_requests/17', '--hostname', 'gitlab.com', '--method', 'GET']);
+console.log(JSON.stringify({ sha: ${JSON.stringify(head)}, source_branch: 'feat/billing', target_branch: 'main',
+  title: 'Add billing', description: 'Author says everything works' }));
+`);
+  }
 
   const fakeCodex = path.join(tmp, 'fake-codex.cjs');
   fs.writeFileSync(fakeCodex, `'use strict';
@@ -230,6 +241,7 @@ fs.writeFileSync(out, 'Fixed non-numeric coercion in billing.js.\\nVERDICT: APPR
   const env = Object.assign({}, process.env, {
     ENGINE_SWITCH_HOME: home,
     ENGINE_SWITCH_GH: fakeGh,
+    ...(forge === 'gitlab' && { ENGINE_SWITCH_GLAB: fakeGlab }),
     ENGINE_SWITCH_BIN_CODEX: fakeCodex,
   });
 

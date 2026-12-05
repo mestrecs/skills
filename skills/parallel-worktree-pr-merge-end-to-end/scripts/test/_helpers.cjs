@@ -1,5 +1,5 @@
 'use strict';
-// Test helpers: temp repositories with a local bare "origin", a fake `gh`, a fake review engine.
+// Test helpers: temp repositories with a local bare "origin", fake forge CLIs and a fake reviewer.
 // Nothing here touches the network or any real repository.
 const fs = require('fs');
 const os = require('os');
@@ -80,6 +80,76 @@ if (v === 'NONE') { console.log('I have thoughts but no verdict'); process.exit(
 console.log('Looked at the diff.\\nVERDICT: ' + v);
 `;
 
+const FAKE_GLAB = `'use strict';
+const fs = require('fs'); const cp = require('child_process'); const assert = require('assert');
+const a = process.argv.slice(2);
+const opt = (n) => { const i = a.indexOf(n); return i < 0 ? null : a[i + 1]; };
+const fail = (code, message) => { console.error('glab: ' + code + ' ' + message); process.exit(1); };
+if (a[0] === '--version') { console.log('glab 1.58.0'); process.exit(0); }
+assert.equal(opt('--hostname'), 'gitlab.example.invalid');
+assert.equal(process.env.GITLAB_HOST, 'gitlab.example.invalid');
+assert.equal(process.env.GITLAB_TOKEN, undefined);
+if (a[0] === 'auth') { assert.equal(a[1], 'status'); process.exit(0); }
+assert.equal(a[0], 'api');
+const endpoint = new URL('https://example.invalid/' + a[1]);
+const match = /^\\/projects\\/acme%2Fplatform%2Fwidgets\\/merge_requests(?:\\/(\\d+)(\\/merge)?)?$/.exec(endpoint.pathname);
+assert.ok(match);
+const [, iid, merge] = match;
+const method = opt('--method');
+const sf = process.env.FAKE_GH_STATE;
+const st = fs.existsSync(sf) ? JSON.parse(fs.readFileSync(sf, 'utf8')) : { prs: [], calls: [] };
+const save = () => fs.writeFileSync(sf, JSON.stringify(st));
+const git = (...args) => cp.execFileSync('git', ['--git-dir', process.env.FAKE_ORIGIN, ...args], { encoding: 'utf8' }).trim();
+const head = (p) => git('rev-parse', 'refs/heads/' + p.head);
+const emit = (data) => { save(); console.log(JSON.stringify(data)); };
+const mr = (p) => ({ iid: p.number, sha: p.sha || head(p), source_branch: p.head,
+  target_branch: p.base, source_project_id: 10, target_project_id: 10,
+  state: p.state === 'open' ? 'opened' : p.state, title: p.title, description: p.body, merge_commit_sha: p.mergeSha });
+const p = st.prs.find((item) => item.number === Number(iid));
+if (method === 'GET' && !iid) {
+  assert.equal(endpoint.searchParams.get('scope'), 'all');
+  const state = endpoint.searchParams.get('state') === 'opened' ? 'open' : 'merged';
+  st.calls.push('mr list ' + state);
+  emit(st.prs.filter((item) => item.state === state && item.head === endpoint.searchParams.get('source_branch') &&
+    item.base === endpoint.searchParams.get('target_branch')).map(mr));
+} else if (method === 'GET') {
+  if (!p) fail(404, 'MR was not found');
+  st.calls.push('mr view');
+  const info = mr(p);
+  info.head_pipeline = { sha: info.sha, status: process.env.FAKE_CHECKS_FAIL ? 'failed' : 'success' };
+  emit(info);
+} else {
+  assert.equal(opt('--header'), 'Content-Type: application/json');
+  assert.equal(opt('--input'), '-');
+  const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+  if (method === 'POST' && !iid) {
+    if (st.prs.some((item) => item.head === input.source_branch && item.base === input.target_branch && item.state === 'open')) fail(409, 'another MR already exists');
+    st.calls.push('mr create');
+    const created = { number: st.prs.length + 1, head: input.source_branch, base: input.target_branch,
+      title: input.title, body: input.description, state: 'open' };
+    st.prs.push(created);
+    emit(mr(created));
+  } else if (p && method === 'PUT' && !merge) {
+    st.calls.push('mr edit');
+    p.title = input.title; p.body = input.description;
+    emit(mr(p));
+  } else if (p && method === 'PUT' && merge) {
+    st.calls.push('mr merge');
+    const have = head(p);
+    st.calls.push('MATCH ' + input.sha + ' HAVE ' + have);
+    if (input.squash) st.calls.push('SQUASH');
+    if (!input.sha || input.sha !== have) { save(); fail(409, 'SHA does not match HEAD of source branch'); }
+    if (p.state !== 'open') fail(405, 'already merged');
+    git('merge-base', '--is-ancestor', 'refs/heads/' + p.base, have);
+    const landed = input.squash ? git('-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+      'commit-tree', have + '^{tree}', '-p', git('rev-parse', 'refs/heads/' + p.base), '-m', 'Squashed MR') : have;
+    git('update-ref', 'refs/heads/' + p.base, landed);
+    p.state = 'merged'; p.sha = have; p.mergeSha = landed;
+    emit(mr(p));
+  } else fail(400, 'unsupported operation');
+}
+`;
+
 function git(cwd, args) {
   const r = cp.spawnSync('git', args, { cwd, encoding: 'utf8', env: testEnv(GIT_ENV) });
   if (r.error) throw r.error;
@@ -105,6 +175,12 @@ function makeWorld(overrides) {
     version: 1, repo: 'acme/widgets', baseBranch: 'main', testCommand: 'node check.cjs',
     linkDependencies: ['node_modules'], review: { requiredFor: 'critical', criticalPaths: ['secure/**'], engines: ['claude'], maxParallel: 2 },
   }, overrides || {});
+  if (cfg.forge === 'gitlab') {
+    cfg.repo = 'acme/platform/widgets';
+    const remote = 'git@gitlab.example.invalid:' + cfg.repo + '.git';
+    git(repo, ['config', 'url.' + origin + '.insteadOf', remote]);
+    git(repo, ['remote', 'set-url', 'origin', remote]);
+  }
   fs.writeFileSync(path.join(repo, '.parallel-pr.json'), JSON.stringify(cfg, null, 2));
   fs.writeFileSync(path.join(repo, 'check.cjs'), "const fs=require('fs');process.exit(fs.existsSync('FAIL')?1:0);\n");
   fs.writeFileSync(path.join(repo, 'a.txt'), 'one\n');
@@ -117,13 +193,15 @@ function makeWorld(overrides) {
 
   const ghStub = path.join(tmp, 'fake-gh.cjs');
   fs.writeFileSync(ghStub, FAKE_GH);
+  const glabStub = path.join(tmp, 'fake-glab.cjs');
+  fs.writeFileSync(glabStub, FAKE_GLAB);
   const engine = path.join(tmp, 'fake-engine.cjs');
   fs.writeFileSync(engine, FAKE_ENGINE);
   const missing = path.join(tmp, 'does-not-exist.cjs');
   const state = path.join(tmp, 'gh-state.json');
   const env = testEnv({
     ...GIT_ENV, PARALLEL_PR_POLL_MS: '50',
-    PARALLEL_PR_HOME: home, PARALLEL_PR_GH: ghStub, FAKE_GH_STATE: state, FAKE_ORIGIN: origin,
+    PARALLEL_PR_HOME: home, PARALLEL_PR_GH: ghStub, PARALLEL_PR_GLAB: glabStub, FAKE_GH_STATE: state, FAKE_ORIGIN: origin,
     PARALLEL_PR_BIN_CLAUDE: engine, PARALLEL_PR_BIN_CODEX: missing, PARALLEL_PR_BIN_GEMINI: missing,
     FAKE_ENGINE_VERDICT: 'APPROVE',
   });

@@ -464,8 +464,11 @@ function decide(input, { windows, gitOut: runGit, readConfig: getConfig, isDirec
       }
       continue;
     }
+    const manualMerge = (name === 'gh' && words[1] === 'pr' && words[2] === 'merge') ||
+      (name === 'glab' && ((words[1] === 'mr' && ['merge', 'accept'].includes(words[2])) ||
+        (words[1] === 'api' && words.slice(2).some((word) => /(?:^|\/)merge_requests\/\d+\/merge\/?(?:\?|$)/.test(word)))));
     const cmd = name === 'git' ? gitCommand(words, cwd)
-      : name === 'gh' && words[1] === 'pr' && words[2] === 'merge' ? { cwd, action: 'pr merge', args: [] } : null;
+      : manualMerge ? { cwd, action: 'pr merge', args: [] } : null;
     if (!cmd || !INSPECTED.has(cmd.action)) continue;
     const configArgs = cmd.configArgs ?? [];
     const query = (dir, args) => runGit(dir, [...configArgs, ...args]);

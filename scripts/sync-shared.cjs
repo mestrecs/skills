@@ -5,6 +5,10 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const destinations = {
+  'forge-host.cjs': [
+    'skills/cross-model-code-review-codex-gemini-claude/scripts/forge-host.cjs',
+    'skills/parallel-worktree-pr-merge-end-to-end/scripts/forge-host.cjs',
+  ],
   'ceiling.cjs': [
     'skills/codex-gemini-subagents-for-claude-code/scripts/ceiling.cjs',
     'skills/cross-model-code-review-codex-gemini-claude/scripts/ceiling.cjs',

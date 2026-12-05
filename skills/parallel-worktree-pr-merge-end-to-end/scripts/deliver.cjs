@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const common = require('./common.cjs');
 const { loadConfig, repoRoot, mainRoot } = require('./config.cjs');
+const { createForge } = require('./forge.cjs');
 const review = require('./review.cjs');
 const { BLOCK_LIMIT, SEPARATION_REQUIRED, parseSeparation, reviewHistory } = require('./review-round.cjs');
 
@@ -25,7 +26,7 @@ function needRetest(s) {
   return false;
 }
 
-// PURE. The last check before `gh pr merge`. First failing rule wins.
+// PURE. The last check before merging. First failing rule wins.
 function decideGate(i) {
   if (!i.pushed) return { ok: false, reason: 'the remote branch is not at the local head' };
   if (!i.upToDate) return { ok: false, reason: 'the branch does not contain the latest base' };
@@ -132,25 +133,23 @@ function pushBranch(dir, branch) {
   if (p.status !== 0) throw new Stop(4, 'push refused: ' + common.tail(p.stderr, 15));
 }
 
-function ghJson(args) {
-  const r = common.gh(args);
-  if (r.status !== 0) throw new Stop(4, 'gh ' + args.slice(0, 2).join(' ') + ' failed: ' + common.tail(r.stderr, 10));
-  return JSON.parse(r.stdout || 'null');
-}
-
-function ensurePr(cfg, branch, title, body) {
-  const find = () => ghJson(['pr', 'list', '--repo', cfg.repo, '--head', branch, '--state', 'open', '--json', 'number,url']);
-  let prs = find();
-  if (prs.length) {
-    const e = common.gh(['pr', 'edit', String(prs[0].number), '--repo', cfg.repo, '--title', title, '--body-file', '-'], { input: body });
-    if (e.status !== 0) say('could not update the PR text: ' + common.tail(e.stderr, 5));
-    return prs[0].number;
+function ensurePr(forge, branch, title, body, previousHead) {
+  try {
+    const existing = forge.findOpenPr(branch);
+    if (existing) {
+      try { forge.editPr(existing.number, title, body); } catch (error) { say('could not update the PR text: ' + error.message); }
+      return existing;
+    }
+    if (previousHead) {
+      const merged = forge.listMerged(branch).find((pr) => pr.headSha === previousHead);
+      if (merged) return { ...merged, alreadyMerged: true };
+    }
+    const created = forge.createPr(branch, title, body);
+    if (!created?.number) throw new Error('PR was created but cannot be found');
+    return created;
+  } catch (error) {
+    throw new Stop(4, error.message);
   }
-  const c = common.gh(['pr', 'create', '--repo', cfg.repo, '--base', cfg.baseBranch, '--head', branch, '--title', title, '--body-file', '-'], { input: body });
-  if (c.status !== 0) throw new Stop(4, 'gh pr create failed: ' + common.tail(c.stderr, 10));
-  prs = find();
-  if (!prs.length) throw new Stop(4, 'PR was created but cannot be found');
-  return prs[0].number;
 }
 
 function reviewGate(dir, cfg, n) {
@@ -170,8 +169,8 @@ function reviewGate(dir, cfg, n) {
   return Object.assign(g, { verdict: rv.verdict, stale: !desc || codeChanged });
 }
 
-function acquireMergeLock(cfg, maxWaitMs) {
-  const file = path.join(common.parallelHome(), 'merge-' + cfg.repo.replace('/', '__') + '.lock');
+function acquireMergeLock(cfg, forge, maxWaitMs) {
+  const file = path.join(common.parallelHome(), 'merge-' + forge.lockKey + '.lock');
   const started = Date.now();
   const poll = Number(process.env.PARALLEL_PR_POLL_MS) || 3000;
   let told = false;
@@ -183,7 +182,7 @@ function acquireMergeLock(cfg, maxWaitMs) {
   return file;
 }
 
-async function deploy(cfg, mergedSha) {
+async function deploy(cfg, forge, mergedSha) {
   const d = cfg.deploy;
   if (d.mode === 'none') return;
   const needsWindow = d.mode === 'command' || d.mode === 'vps-ssh';
@@ -201,7 +200,7 @@ async function deploy(cfg, mergedSha) {
   } else if (d.mode === 'vps-actions') {
     const deadline = Date.now() + 20 * 60 * 1000;
     for (;;) {
-      const runs = ghJson(['run', 'list', '--repo', cfg.repo, '--commit', mergedSha, '--json', 'databaseId,status,conclusion', '--limit', '10']);
+      const runs = forge.pipelineRunsForCommit(mergedSha);
       if (runs.length && runs.every((x) => x.status === 'completed')) {
         if (runs.some((x) => x.conclusion !== 'success')) throw new Error('a workflow run did not succeed');
         break;
@@ -263,6 +262,20 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
   if (branch === 'HEAD' || branch === base) throw new Stop(2, 'run this from a task branch, not from ' + branch);
   const dirty = dirtyFiles(common.git(dir, ['status', '--porcelain']).stdout, cfg.linkDependencies);
   if (dirty.length) throw new Stop(2, 'uncommitted changes (commit the files you touched, by name): ' + dirty.slice(0, 5).join(', '));
+  const isGitLab = cfg.forge === 'gitlab';
+  if (isGitLab && flags['author-email']) throw new Stop(2, '--author-email is GitHub-only');
+  const forge = createForge(cfg, dir);
+  const previousHead = isGitLab ? sha(dir, 'HEAD') : null;
+  const maxWaitMs = Number(flags['max-wait'] || 900) * 1000;
+  if (previousHead) {
+    let merged;
+    try { merged = forge.listMerged(branch).find((pr) => pr.headSha === previousHead); } catch (error) { throw new Stop(4, error.message); }
+    if (merged) {
+      record.pr = merged.number;
+      say('MR ' + merged.number + ' already merged');
+      return 0;
+    }
+  }
 
   // 1. up to date with base
   if (!time('sync', () => syncWithBase(dir, base))) throw new Stop(5, 'conflict with ' + base + ': resolve it in the worktree and run again');
@@ -288,8 +301,14 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
 
   // 3. pull request
   const title = flags.title || common.gitOut(dir, ['log', '-1', '--format=%s']);
-  const n = time('pullRequest', () => ensurePr(cfg, branch, title, body));
+  const { number: n, alreadyMerged } = time('pullRequest', () => {
+    // Serialize GitLab's lookup/create with merges so a retry cannot recreate a just-merged MR.
+    const lock = isGitLab ? acquireMergeLock(cfg, forge, maxWaitMs) : null;
+    try { return ensurePr(forge, branch, title, body, previousHead); }
+    finally { if (lock) common.releaseLock(lock); }
+  });
   record.pr = n;
+  if (alreadyMerged) { say('MR ' + n + ' already merged'); return 0; }
   say('PR ' + n);
 
   // 4. review (outside the merge lock: it is slow)
@@ -328,7 +347,7 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
   }
 
   // 5. merge lock, then re-check everything that may have changed meanwhile
-  const lockFile = time('mergeQueue', () => acquireMergeLock(cfg, Number(flags['max-wait'] || 900) * 1000));
+  const lockFile = time('mergeQueue', () => acquireMergeLock(cfg, forge, maxWaitMs));
   let merged = null;
   try {
     if (!time('sync', () => syncWithBase(dir, base))) throw new Stop(5, 'conflict with ' + base + ' while waiting for the merge lock');
@@ -353,11 +372,10 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
       review: review.needsReview(cfg.review, files) ? reviewGate(dir, cfg, n) : { ok: true },
     }));
     if (!gate.ok) throw new Stop(4, 'gate refused: ' + gate.reason);
-    if (flags['wait-for-checks']) time('checks', () => waitForChecks(cfg, n, dir, tested.base));
-    const mergeArgs = ['pr', 'merge', String(n), '--repo', cfg.repo, flags.squash ? '--squash' : '--merge', '--match-head-commit', head];
-    if (flags['author-email']) mergeArgs.push('--author-email', flags['author-email']);
-    const m = time('merge', () => common.gh(mergeArgs, { cwd: dir }));
-    if (m.status !== 0) throw new Stop(4, 'merge refused: ' + common.tail(m.stderr || m.stdout, 10));
+    if (flags['wait-for-checks']) time('checks', () => waitForChecks(cfg, forge, n, head, dir, tested.base));
+    try {
+      time('merge', () => forge.mergePr(n, { headSha: head, squash: flags.squash, authorEmail: flags['author-email'] }));
+    } catch (error) { throw new Stop(4, 'merge refused: ' + error.message); }
     merged = head;
     say('merged PR ' + n + ' at ' + head.slice(0, 8));
   } finally {
@@ -377,11 +395,10 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
   const deployStarted = performance.now();
   try {
     if (cfg.deploy.mode === 'vps-actions') {
-      const result = ghJson(['pr', 'view', String(n), '--repo', cfg.repo, '--json', 'mergeCommit']);
-      merged = result.mergeCommit?.oid;
+      merged = forge.mergeCommit(n);
       if (!merged) throw new Error('could not identify the merge commit for deploy');
     }
-    await deploy(cfg, merged);
+    await deploy(cfg, forge, merged);
   } catch (e) { problems.push(e.message); }
   finally { recordTime('deploy', deployStarted); }
   if (problems.length) {
@@ -392,17 +409,9 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
   return 0;
 }
 
-function waitForChecks(cfg, n, dir, testedBase) {
-  say('waiting for GitHub checks on PR ' + n);
-  const deadline = Date.now() + 60000;
-  for (;;) {
-    const checks = common.gh(['pr', 'checks', String(n), '--repo', cfg.repo, '--watch', '--interval', '10'], { cwd: dir, timeout: 30 * 60 * 1000 });
-    if (checks.status === 0) break;
-    if (!/no checks reported/i.test(checks.stderr) || Date.now() >= deadline) {
-      throw new Stop(4, 'GitHub checks did not pass for PR ' + n + ': ' + common.tail(checks.stderr || checks.stdout, 15));
-    }
-    common.sleepSync(3000);
-  }
+function waitForChecks(cfg, forge, n, head, dir, testedBase) {
+  say(cfg.forge === 'gitlab' ? 'waiting for GitLab pipeline on MR ' + n : 'waiting for GitHub checks on PR ' + n);
+  try { forge.waitChecks(n, head); } catch (error) { throw new Stop(4, error.message); }
   const fetched = common.git(dir, ['fetch', 'origin', cfg.baseBranch]);
   if (fetched.status !== 0 || sha(dir, 'origin/' + cfg.baseBranch) !== testedBase) {
     throw new Stop(4, 'could not confirm the tested base after CI; rerun delivery');

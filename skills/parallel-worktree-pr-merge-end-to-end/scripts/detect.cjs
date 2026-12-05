@@ -5,12 +5,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const common = require('./common.cjs');
-const { repoRoot } = require('./config.cjs');
+const { CONFIG_FILE, repoRoot } = require('./config.cjs');
+const { originRemote, parseRemote } = require('./forge-host.cjs');
+const forge = require('./forge.cjs');
 
-// PURE. "git@github.com:owner/name.git" or "https://github.com/owner/name" -> "owner/name"
+// PURE. Return the repository path without the origin host or credentials.
 function parseRepoFromUrl(url) {
-  const m = /github\.com[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(String(url).trim());
-  return m ? m[1] + '/' + m[2] : null;
+  return parseRemote(url)?.repo || null;
 }
 
 // PURE. files = names present at the repo root; pkg = parsed package.json or null
@@ -49,12 +50,14 @@ function loginFolderExists(name) {
 }
 
 function detect(cwd) {
-  const out = { repo: null, baseBranch: null, testCommand: null, os: process.platform, gh: { installed: false, authed: false }, engines: {}, deployHints: [] };
+  const out = { repo: null, baseBranch: null, testCommand: null, os: process.platform, engines: {}, deployHints: [] };
   let root = null;
   try { root = repoRoot(cwd); } catch (_) { /* not a repo */ }
+  const remote = root ? originRemote(common.git, root) : null;
+  let configured;
+  try { configured = JSON.parse(fs.readFileSync(path.join(root || cwd, CONFIG_FILE), 'utf8').replace(/^\uFEFF/, '')).forge; } catch (_) { /* no readable config */ }
+  Object.assign(out, forge.detect(remote, configured, root || cwd));
   if (root) {
-    const url = common.git(root, ['remote', 'get-url', 'origin']);
-    if (url.status === 0) out.repo = parseRepoFromUrl(url.stdout);
     const head = common.git(root, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
     if (head.status === 0) out.baseBranch = head.stdout.trim().replace(/^origin\//, '');
     else {
@@ -70,9 +73,6 @@ function detect(cwd) {
     try { wf = fs.readdirSync(path.join(root, '.github', 'workflows')); } catch (_) { /* none */ }
     out.deployHints = detectDeployHints(files, wf);
   }
-  const ghv = common.gh(['--version'], { timeout: 15000 });
-  out.gh.installed = ghv.status === 0;
-  if (out.gh.installed) out.gh.authed = common.gh(['auth', 'status'], { timeout: 20000 }).status === 0;
   const logins = { claude: '.claude', codex: '.codex', gemini: '.gemini' };
   for (const name of ['claude', 'codex', 'gemini']) {
     const inst = installed(name);

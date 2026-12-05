@@ -1,11 +1,12 @@
 'use strict';
-// Read-only detection of installed CLIs (claude, codex, gemini, agy, optional gh) and login presence.
+// Read-only detection of engine CLIs and the origin's forge CLI.
 // Never opens or prints credential files or .env.
 const { spawnCliSync } = require('./cli-process.cjs');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { engineHome, globalConfigPath } = require('./config.cjs');
+const { engineHome, globalConfigPath, loadConfig } = require('./config.cjs');
+const forge = require('./forge.cjs');
 
 const ENGINE_BINS = ['claude', 'codex', 'gemini', 'agy'];
 
@@ -50,13 +51,6 @@ function detectEngineInfo(name, versionRes, homeDir, existsFn) {
   return { installed, version, authed };
 }
 
-function detectGh() {
-  const ver = runCommand('gh', ['--version'], 'ENGINE_SWITCH_GH');
-  if (!ver.ok) return { installed: false, version: null, authed: false };
-  const auth = runCommand('gh', ['auth', 'status'], 'ENGINE_SWITCH_GH');
-  return { installed: true, version: parseVersion(ver.output), authed: auth.ok };
-}
-
 function hookRegistered(homeDir) {
   try {
     const file = path.join(homeDir || os.homedir(), '.claude', 'settings.json');
@@ -67,7 +61,7 @@ function hookRegistered(homeDir) {
   }
 }
 
-function detect(homeDir, engineSwitchHome) {
+function detect(homeDir, engineSwitchHome, cwd = process.cwd()) {
   const realHome = homeDir || os.homedir();
   const engines = {};
   for (const name of ENGINE_BINS) {
@@ -80,7 +74,7 @@ function detect(homeDir, engineSwitchHome) {
     configPath: globalConfigPath(engineSwitchHome),
     engineHome: engineHome(engineSwitchHome),
     hookConfigured: hookRegistered(realHome),
-    gh: detectGh(),
+    ...forge.detect(cwd, loadConfig(cwd, engineSwitchHome).forge),
     engines,
   };
 }
@@ -93,9 +87,11 @@ function formatSummary(info) {
     if (!e || !e.installed) parts.push(name + ': not installed');
     else parts.push(name + ': installed' + (e.version ? ' (' + e.version + ')' : '') + ', ' + (e.authed ? 'signed-in folder found' : 'not signed in'));
   }
-  if (info.gh) {
-    if (!info.gh.installed) parts.push('gh: not installed');
-    else parts.push('gh: installed' + (info.gh.version ? ' (' + info.gh.version + ')' : '') + ', ' + (info.gh.authed ? 'signed in' : 'not signed in'));
+  const bin = info.forge === 'gitlab' ? 'glab' : 'gh';
+  const cli = info[bin];
+  if (cli) {
+    if (!cli.installed) parts.push(bin + ': not installed');
+    else parts.push(bin + ': installed' + (cli.version ? ' (' + cli.version + ')' : '') + ', ' + (cli.authed ? 'signed in' : 'not signed in'));
   }
   parts.push('config: ' + (info.configExists ? 'present' : 'missing'));
   parts.push('hook: ' + (info.hookConfigured ? 'configured' : 'not configured'));

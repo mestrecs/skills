@@ -164,6 +164,7 @@ function validateConfig(cfg) {
     errors.push('gemini.sharePct must be a number between 1 and 100');
   }
 
+  if (Object.hasOwn(cfg, 'forge') && !['github', 'gitlab'].includes(cfg.forge)) errors.push('forge must be github or gitlab');
   const rv = cfg.review || {};
   if (!Array.isArray(rv.order) || rv.order.length === 0 || rv.order.some((e) => !KNOWN_ENGINES.includes(e))) {
     errors.push('review.order must be a non-empty list of codex, gemini, claude');
@@ -333,7 +334,10 @@ function main(argv) {
     if (write) {
       console.log(writeRecommended(dest, recommendation));
     } else {
-      console.log(JSON.stringify(mergeRecommendedConfig(dest, recommendation), null, 2));
+      const cfg = mergeRecommendedConfig(dest, recommendation);
+      // The recommendation is per clone. A global write must not pin other clones to its forge.
+      if (detection.forge && !cfg.forge) cfg.forge = detection.forge;
+      console.log(JSON.stringify(assertValidConfig(cfg), null, 2));
     }
     return 0;
   }

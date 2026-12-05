@@ -2,7 +2,7 @@
 name: parallel-worktree-pr-merge-end-to-end
 description: Takes each of several AI coding chats from first edit to merged, deployed and cleaned up on one shared git repository without them overwriting each other, using a worktree per chat, a test queue, pull requests, review by a different model and a one-at-a-time merge. Use when several chats, agents or people edit the same repo at once, when changes collide or one chat overwrites another's work, when asked to open a PR and merge it safely, when a change needs cross-model review (Claude Code, Codex, Gemini CLI), or when worktrees and branches pile up after merges.
 license: MIT
-compatibility: Needs git, the GitHub CLI (gh) logged in, and Node.js 18 or newer. Scripts have no npm dependencies and run on Windows, macOS and Linux. Reviewers are optional CLIs (claude, codex, gemini). Network access to GitHub is required for the pull request steps.
+compatibility: Needs git, Node.js 18 or newer, and a signed-in GitHub CLI (gh) or GitLab CLI (glab) for pull request or merge request steps. Scripts have no npm dependencies and run on Windows, macOS and Linux. Reviewers are optional CLIs (claude, codex, gemini).
 ---
 
 # Parallel worktree to merge, end to end
@@ -13,7 +13,7 @@ Several AI coding chats work on the same repo at the same time. This skill keeps
 - A **machine-wide queue** limits how many full test suites run at once.
 - **Merges go one at a time per repo**, and only when the branch already contains the latest base branch.
 - Changes to critical paths are **reviewed by a different model** than the one that wrote them. The reviewer also fixes what it finds.
-- The chat that wrote the change **finishes it itself**: pull request, merge, deploy check, cleanup.
+- The chat that wrote the change **finishes it itself**: pull request (merge request on GitLab), merge, deploy check, cleanup.
 
 ## When to use
 
@@ -38,7 +38,7 @@ Use it when two or more chats (or a chat and a human) may touch the same repo at
 
 If `.parallel-pr.json` is missing at the repo root, set up first. Question wording and the config schema are in `references/setup.md`.
 
-1. Run `node scripts/detect.cjs`. It prints JSON: repo, base branch, test command, OS, whether `gh` is installed and logged in, which engines (claude, codex, gemini) are installed and logged in, and deploy hints. Show the findings in plain words. Check the GitHub CLI and repository prerequisites in the setup reference.
+1. Run `node scripts/detect.cjs`. It reports the forge, repo, base branch, test command, OS, CLI and engine sign-in state, and deploy hints. Show the findings in plain words. Check the selected CLI and repository prerequisites. [Forge setup](references/forges.md)
 2. Generate the preview with `node scripts/config.cjs --recommended` using the detection result as described in [the setup reference](references/setup.md). Show 3–6 lines before asking.
    - Repository, base branch, and test command from the merged preview. If the preview has no test command, say "No test command configured. Merges will skip the local test suite."
    - Reviewer and helper order and quota ceilings for enabled external reviewers.
@@ -53,7 +53,7 @@ If `.parallel-pr.json` is missing at the repo root, set up first. Question wordi
 4. **Round 2**, only what the answers need.
    - Claude: inform only. Reviewer is Sonnet at medium effort. Helpers use Sonnet for judgment, Haiku for search, Opus on the third try. Do not ask about quota.
    - Codex or Gemini: model, effort, quota caps (`maxWindowPct`, `maxWeekPct`) and whether the account is shared. If the CLI is missing, give the install link. Codex has no separate login command: run `codex` and pick a sign-in method.
-   - Platform deploy: the health URL. VPS: host, user, path, GitHub Actions or SSH, health URL, restart window; test the connection once, read-only. Command deploy: the command and the health URL.
+   - Platform deploy uses the health URL. VPS deploy uses host, user, path, health URL and restart window, with SSH or Actions on GitHub. Test the connection once with a read-only command. Command deploy uses the command and the health URL.
    - Never ask for a password, key or token in the chat.
 5. After the full interview, write `.parallel-pr.json` (example: `examples/parallel-pr.config.json`). Make sure `.gitignore` lists `node_modules` **without a trailing slash**, because inside a worktree it is a link, and `node_modules/` does not match a link.
    - On either path, **install the git guard for the detected tools**: `node scripts/config.cjs --install-guard --tools <comma-separated-installed-CLIs>` with the tools from step 1. Skip this step when none were detected. The installer preserves existing hooks. Point Codex users to `/hooks` to review and trust it.
@@ -71,7 +71,7 @@ How to ask, per tool:
 1. `node scripts/worktree.cjs new <task-slug>` cuts branch `pr/<slug>` from the latest remote base into `worktreeDir`, links `linkDependencies`, and prints the path. Work only there.
 2. Do the work. Commit **only the files you touched, by name**.
 3. Write the PR body to a file: what the person asked (their words), a `Left out:` line, what changed, which test proves it.
-4. `node scripts/deliver.cjs --dir <worktree> --body <file>`. It merges the latest base into the branch, runs the quick check, runs the suite through the queue, pushes, opens or updates the PR, runs review when the changed paths are critical, then takes the merge lock. Under the lock it re-syncs, re-tests only if the base moved or code changed, checks the gate, merges with `gh pr merge --merge --match-head-commit`, removes the worktree and branch, deploys and checks health.
+4. `node scripts/deliver.cjs --dir <worktree> --body <file>`. It merges the latest base into the branch, runs the quick check and queued tests, pushes, creates or updates the PR or MR, and runs required review. Under the merge lock it re-syncs, re-tests if the base moved or code changed, checks the gate and merges only the tested SHA. It then cleans up the worktree and checks deployment health.
 5. Read the exit code and act:
 
 | Code | Meaning | What to do |
@@ -80,7 +80,7 @@ How to ask, per tool:
 | 1 | Merged, but cleanup, deploy or health check failed | Do not revert blindly. Read `references/deploy.md`; fix forward or revert with a new PR. |
 | 2 | Usage or config error, dirty worktree, nothing to deliver | Read the message; commit the files you touched, fix the flag or config. |
 | 3 | Review missing or blocked | Read `reviews/REVIEW-PR<n>.md`, fix, and run again. After two BLOCKs, use the separation step below. |
-| 4 | Gate refused, push refused or `gh` failed | Read the printed reason (behind base, no approval for this head, remote moved). |
+| 4 | Gate refused, push refused or forge CLI failed | Read the printed reason for the refusal. |
 | 5 | Merge conflict with base | Merge base in the worktree, resolve, commit, run again. |
 | 6 | Tests red | Find the cause. Never retry until green. |
 | 7 | Merge lock busy past `--max-wait` (default 900 s) | Run again later; start the next task meanwhile. |
@@ -91,7 +91,7 @@ Set `testCommand` to a command string or a list of commands. The queue runs all 
 
 After two BLOCKs, move the blocking part into a separate PR or put it behind a flag that defaults to off. Commit the separation and run delivery with `--separated "<what left the change>"`. The reviewer checks the separation in the follow-up diff.
 
-Use `--body -` to read the PR description from stdin. Use `--squash` to request a squash merge and `--wait-for-checks` to wait for GitHub checks to pass before merging. Pass `--author-email` to set the merge commit author's address explicitly, such as your GitHub noreply address.
+Use `--body -` to read the PR or MR description from stdin. Use `--squash` to request a squash merge and `--wait-for-checks` to wait for GitHub checks or the GitLab MR head pipeline. `--author-email` and the `vps-actions` deploy mode are GitHub-only. [Forge setup](references/forges.md)
 
 ## Non-negotiable rules
 

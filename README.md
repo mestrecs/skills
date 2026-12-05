@@ -1,6 +1,6 @@
 # skills
 
-**Run many AI coding chats in parallel on the same repo without one breaking another: each gets its own worktree, then pull request, tests, cross-model review and merge, end to end.**
+**Run many AI coding chats in parallel on the same repo without one breaking another: each gets its own worktree, then a pull request (merge request on GitLab), tests, cross-model review and merge, end to end.**
 
 Four skills for running several AI coding chats on one repo — deliver changes in parallel, and choose per chat which model helps and which reviews (Claude Code, Codex, Gemini).
 
@@ -9,6 +9,8 @@ Four skills for running several AI coding chats on one repo — deliver changes 
 [![Mentioned in Awesome Gemini CLI](https://awesome.re/mentioned-badge.svg)](https://github.com/Piebald-AI/awesome-gemini-cli)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Works with Claude Code, Codex and Gemini CLI](https://img.shields.io/badge/works%20with-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Gemini%20CLI-555555)
+
+**Works with** GitHub (`gh`), GitLab.com and self-managed GitLab (`glab`) for delivery and PR/MR reviews. Gitea is unsupported. [Forge setup and command mapping](skills/parallel-worktree-pr-merge-end-to-end/references/forges.md)
 
 ![Two chats deliver to the same repo at the same moment: one waits for the merge lock, re-tests on the new base, merges; both end on main and the worktrees are cleaned](assets/demo.svg)
 
@@ -208,14 +210,14 @@ The rules and the reason behind each one are in [`method.md`](skills/parallel-wo
 ## Requirements
 
 - git, with a remote called `origin` (for worktree and PR workflows)
-- [GitHub CLI](https://cli.github.com/) (`gh`), logged in with `gh auth login` (for PR creation, merge, and `--pr` reviews)
+- For PR/MR creation, merge, and `--pr` reviews, sign in with `gh auth login` on GitHub or `glab auth login --hostname <origin-host>` on GitLab. [GitHub CLI](https://cli.github.com/) · [GitLab CLI](https://gitlab.com/gitlab-org/cli)
 - [Node.js](https://nodejs.org/) 20 or newer for the scripts (no npm install; CI runs Node 20 and 22)
 - Claude Code (`claude`) for the subagent guard and model-routing hooks
 - At least one of [Codex CLI](https://developers.openai.com/codex/cli), [Gemini CLI](https://geminicli.com/docs/), or Antigravity CLI (`agy`) for the non-Claude helper and reviewer engines (and as optional cross-model reviewers)
 
 ## FAQ
 
-**Does it work without GitHub?** No. The pull request, the merge and the gate go through `gh`. A GitLab or Gitea port would be a welcome contribution.
+**Does it work without GitHub?** Yes. GitLab merge requests use the same review and merge gates via `glab`. `deploy.mode: "vps-actions"` and `--author-email` are GitHub-only.
 
 **Which model reviews?** You choose the order in `.parallel-pr.json`; the next one is used when the first is missing, logged out or over its quota cap. Codex and Gemini are the usual first picks because they differ from the model that wrote the code.
 

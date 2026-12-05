@@ -92,6 +92,9 @@ for (const tool of Object.keys(toolSettings)) {
 
   test(tool + ' denies shell PR merges and leaves delivery script calls to the tool', () => {
     assertDenied(tool, decide(input(tool, 'gh pr merge 35 --merge', task)), /PR.*deliver\.cjs/);
+    assertDenied(tool, decide(input(tool, 'glab mr merge 35', task)), /PR.*deliver\.cjs/);
+    assertDenied(tool, decide(input(tool, 'glab mr accept 35', task)), /PR.*deliver\.cjs/);
+    assertDenied(tool, decide(input(tool, 'glab api projects/1/merge_requests/35/merge --method PUT', task)), /PR.*deliver\.cjs/);
     assert.equal(decide(input(tool, 'node "/skills/my folder/scripts/deliver.cjs" --dir . --body pr.md', task)), null);
   });
 
@@ -414,7 +417,7 @@ test('--install-guard atomically replaces BOM settings and the installed Gemini 
 
   const copiedScripts = path.join(tmp, 'skill with spaces', 'scripts');
   fs.mkdirSync(path.join(copiedScripts, 'hooks'), { recursive: true });
-  for (const file of ['common.cjs', 'config.cjs', 'hooks/git-guard.cjs']) {
+  for (const file of ['common.cjs', 'config.cjs', 'forge-host.cjs', 'hooks/git-guard.cjs']) {
     fs.copyFileSync(path.resolve(__dirname, '..', file), path.join(copiedScripts, file));
   }
   const volumeCheck = path.join(tmp, 'check-volume.cjs');

@@ -7,23 +7,23 @@ Run this setup when `.parallel-pr.json` is missing at the repo root. Existing pr
 `node scripts/detect.cjs` prints JSON:
 
 ```
-{ repo, baseBranch, testCommand, os,
-  gh: { installed, authed },
+{ forge, repo, baseBranch, testCommand, os,
+  gh or glab: { installed, authed, error? },
   engines: { claude, codex, gemini: { installed, authed } },
   deployHints: [ ... ] }
 ```
 
-Show it in plain words ("repo owner/name, base main, tests with `npm test`, GitHub CLI logged in, Codex not installed"). If `gh` is missing or not logged in, stop and give the install link ([GitHub CLI](https://cli.github.com/)) and the command `gh auth login`.
+Show the selected forge, repository and login status. If its CLI is missing or logged out, show the diagnostic with its install link and login command. The GitLab detection result also includes the host. [Forge setup](forges.md)
 
 ## Step 1: Choose the setup
 
 Capture the detection JSON from Step 0 in an OS temp file. Run `node scripts/config.cjs --recommended --detect <file.json>` for a read-only preview. Running `node scripts/config.cjs --recommended` without a file runs detection again.
 
-Claude qualifies when installed and its sign-in status is true or unknown. Other engines must be installed and signed in. If no engine qualifies, show the CLI message and offer **Adjust each setting**. If neither detection nor the saved config provides a GitHub `owner/name`, use the full interview to supply it.
+Claude qualifies when installed and its sign-in status is true or unknown. Other engines must be installed and signed in. If no engine qualifies, show the CLI message and offer **Adjust each setting**. If detection and the saved config lack a repository path, use the full interview to supply it.
 
 Show 3–6 lines from the preview and the detection result before asking. The preview shows the config that accepting will save, including retained settings and schema defaults for any remaining gaps.
 
-- Repository, base branch, and test command from the merged preview. If the preview has no test command, say "No test command configured. Merges will skip the local test suite."
+- Forge, repository, base branch, and test command from the merged preview. If the preview has no test command, say "No test command configured. Merges will skip the local test suite."
 - Reviewer and helper order and quota ceilings for enabled external reviewers.
 - Review rule and the paths that require review. For the critical-path rule with an empty list, say "Required review: none, no critical paths set."
 - Concurrent test and review slots and the deploy mode.
@@ -43,8 +43,8 @@ If they choose **Adjust each setting**, confirm or correct the detection finding
 1. **Who reviews** critical changes? Options: Codex, Gemini, Claude (a fresh session). Multi-select, in order of preference. Recommend an engine different from the one that usually writes the code.
 2. **Who helps** (side agents for search and bounded fixes)? Suggest the same list as the reviewers.
 3. **When is review required?** `critical` (recommended: only the paths you list), `always`, or `never`.
-4. **Where does it go live?** A hosting platform that deploys itself, your own server (GitHub Actions or SSH), a local command, or nowhere (library, docs).
-5. **Protect the base branch?** Recommended yes. Give the link `https://github.com/<repo>/settings/branches`; background: [about protected branches](https://docs.github.com/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches). Changing branch protection is the person's decision.
+4. **Where does it go live?** A hosting platform that deploys itself, your own server over SSH, a local command, or nowhere (library, docs). GitHub also supports `vps-actions`.
+5. **Protect the base branch?** Recommended yes. Changing branch protection is the person's decision. [GitHub branch protection](https://docs.github.com/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches) · [GitLab protected branches](https://docs.gitlab.com/user/project/repository/branches/protected/)
 6. **How many chats at once on this machine?** Sets `parallel.suiteSlots` (suggest 2 for a laptop, 3 or 4 for a workstation with 32 GB or more).
 7. **Language and defect log.** Language of PR text and reviews; path of the defect log (default `docs/DEFECTS.md`).
 
@@ -56,7 +56,7 @@ If review is required for critical paths, also ask for the glob list (migrations
 - **Codex:** model (mark the latest as recommended), effort (low, medium or high; recommend medium), `maxWindowPct` (default 90) and `maxWeekPct` (default 80) of quota this skill may use, and whether the account is shared with other people or systems (`sharedAccount`). If the CLI is missing, point to the [Codex CLI page](https://developers.openai.com/codex/cli); sign-in happens by running `codex` and choosing a sign-in method.
 - **Gemini:** model (recommend the latest), the same two caps, and shared account yes or no. If missing, see the [Gemini CLI docs](https://geminicli.com/docs/); install is `npm install -g @google/gemini-cli`, and sign-in is explained on its authentication page. Since 18 June 2026 consumer Google sign-in moved to the Antigravity CLI, so ask how the person authenticates (API key or enterprise) before counting Gemini as available.
 - **Platform deploy:** the health URL.
-- **VPS:** host, user, path; then Actions or SSH; health URL; restart window (for example `03:00-05:30`) and timezone. Test the connection once, read-only (a command like `echo ok`), using the person's existing key setup. Never ask for a password in the chat.
+- **VPS:** host, user, path, SSH or GitHub Actions (GitHub only), health URL, restart window (for example `03:00-05:30`) and timezone. Test the connection once with a read-only command such as `echo ok`, using the person's existing key setup. Never ask for a password in the chat.
 - **Command deploy:** which command, and the health URL.
 
 ## Finish
@@ -79,8 +79,9 @@ If review is required for critical paths, also ask for the glob list (migrations
 | Field | Meaning |
 | --- | --- |
 | `version` | Always 1. |
-| `repo` | `owner/name`. |
-| `baseBranch` | Branch that PRs merge into. |
+| `forge` | `github` or `gitlab`. Omit to infer from `origin`, with GitHub as the fallback. |
+| `repo` | `owner/name` on GitHub or the full project path on GitLab, such as `group/subgroup/name`. |
+| `baseBranch` | Target branch of pull requests (merge requests on GitLab). |
 | `docsDirectToBase` | Docs and notes skip the PR and review (pushed straight to the base). |
 | `worktreeDir` | Where worktrees live; `<repo>` expands to the repo name. |
 | `linkDependencies` | Folders linked into each worktree (junction or symlink). List them in `.gitignore` without a trailing slash (`node_modules`, not `node_modules/`). |
@@ -94,7 +95,7 @@ If review is required for critical paths, also ask for the glob list (migrations
 | `review.claude / codex / gemini` | Model and effort; quota caps and `sharedAccount` for Codex and Gemini only. |
 | `review.maxParallel` | Reviews at once. |
 | `helpers` | Engines and models for side agents. |
-| `deploy.mode` | `none`, `platform`, `vps-actions`, `vps-ssh` or `command`. Other deploy fields are described in `deploy.md`. |
+| `deploy.mode` | `none`, `platform`, `vps-ssh`, `command` or GitHub-only `vps-actions`. See [deploy fields](deploy.md). |
 | `timezone`, `language`, `defectLog` | As named. |
 
 The file is plain JSON with no comments; see `examples/parallel-pr.config.json`.

@@ -2,12 +2,12 @@
 name: cross-model-code-review-codex-gemini-claude
 description: Reviews pull requests or local branch diffs using a model different from the author (Codex CLI, Gemini CLI / Antigravity CLI, or a fresh Claude session) chosen per chat, with strict quota-ceiling fallback, concurrency limits, safe fix commits, and single-commit verdicts. Use when asked to review a PR or branch with another model, switch reviewer engine per chat ("use codex reviewer", "use gemini reviewer", "use claude reviewer"), enforce cross-model code review, or configure review fallback and quota caps.
 license: MIT
-compatibility: Needs Node.js 20 or newer, git, and at least one review CLI (codex, gemini, agy, or claude). GitHub CLI (gh) is required only for --pr. Scripts have zero npm dependencies and run on Windows, macOS, and Linux.
+compatibility: Needs Node.js 20 or newer, git, and at least one review CLI (codex, gemini, agy, or claude). For --pr, use a signed-in GitHub CLI (gh) or GitLab CLI (glab). Scripts have zero npm dependencies and run on Windows, macOS, and Linux.
 ---
 
 # Cross-Model Code Review (Codex, Gemini, Claude)
 
-Review a pull request (`--pr <n>`) or a local branch diff (`--base <ref>`) with a model different from the one that wrote the change. The reviewer reads the code and callers directly (not trusting the PR description), may fix clear defects on the branch, and writes a verdict valid for one head commit.
+Review a pull request (merge request on GitLab) with `--pr <n>` or a local branch diff with `--base <ref>`. A different model reads the code and callers directly, may fix clear defects on the branch, and writes a verdict valid for one head commit.
 
 - **Per-chat reviewer choice:** stored in `~/.engine-switch/chats/<session-id>.json` under role `reviewer`.
 - **Strict ordered fallback:** moves to the next engine **only** when the current one is missing, logged out, or proven at its quota ceiling — **never** because it is slow.
@@ -28,12 +28,12 @@ Use this skill when:
 
 On first use or when the user asks to reconfigure, run the setup interview before running a review. Full questions, defaults, and schema are in `references/setup.md`.
 
-1. Run `node scripts/detect.cjs` (read-only). Show detected CLIs (`claude`, `codex`, `gemini`, `agy`, and optional `gh`), versions, and sign-in state in plain words. Give official install/sign-in links for missing tools; never ask for keys or tokens.
+1. Run `node scripts/detect.cjs` (read-only). Show the engine CLIs, the forge CLI (`gh` or `glab`), their versions, and sign-in state. Give official install and sign-in links for missing tools. Credentials stay with the CLIs.
 2. Generate the preview with `node scripts/config.cjs --recommended` using the detection result as described in [the setup reference](references/setup.md). Show 3–6 lines before asking.
    - Enabled engines, chosen Gemini CLI if enabled, and the default reviewer and review order.
    - Short-window and weekly quota ceilings and whether the mid-run watchdog is on.
    - Concurrent reviews per engine and the review timeout.
-   - GitHub CLI sign-in status if the user needs PR reviews.
+   - Forge CLI sign-in status if the user needs pull request or merge request reviews.
    - New-chat mode and any configured guard exceptions.
 
    If the preview succeeds, ask **Use the recommended setup?** with **Yes, recommended (Recommended)** and **Adjust each setting** using the existing per-tool asking method in the setup reference. If no engine qualifies, give the CLI message and offer **Adjust each setting**.
@@ -64,7 +64,7 @@ Without a chat key file, `review.cjs` uses `defaults.reviewer` from `~/.engine-s
 ## Running a review
 
 ```bash
-# Review a GitHub PR in its worktree (reads chat key, runs fallback chain)
+# Review a GitHub pull request or GitLab merge request in its worktree
 node scripts/review.cjs --pr 42 --dir ../my-app-wt/feat --chat <session-id>
 
 # Review a local branch diff against origin/main
@@ -81,7 +81,7 @@ Exit codes:
 - `0`: Verdict file written (and fixes/verdict committed unless `--no-commit`). Read line 1 (`VERDICT: APPROVE` or `VERDICT: BLOCK`).
 - `3`: No engine available — every engine in the chain is missing, logged out, or proven at its quota ceiling.
 - `6`: Two distinct reviewed heads received BLOCK. Separate the blocking part into another PR or behind a flag that defaults to off, then pass `--separated "<what left the change>"`.
-- `1`: Error — invalid arguments, git/`gh` failure, timeout, engine error unrelated to quota/auth, secret detected in diff, or malformed verdict.
+- `1`: Error — invalid arguments, Git or forge CLI failure, timeout, engine error unrelated to quota/auth, secret detected in diff, or malformed verdict.
 
 ## Review rounds
 

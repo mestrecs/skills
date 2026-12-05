@@ -127,6 +127,16 @@ function recommendationFixture(t, input) {
   return { temp, configFile, detectFile, run, runRecommended };
 }
 
+test('--recommended uses the detected GitLab forge and full project path', (t) => {
+  const { temp, detectFile, run } = recommendationFixture(t, JSON.stringify({
+    forge: 'gitlab', repo: 'group/subgroup/widgets', engines: { claude: signedIn },
+  }));
+  h.git(temp, ['init', '--quiet']);
+  const cfg = JSON.parse(run('--recommended', '--detect', detectFile));
+  assert.equal(cfg.forge, 'gitlab');
+  assert.equal(cfg.repo, 'group/subgroup/widgets');
+});
+
 for (const [label, detection, message] of [
   ['malformed detection', '{"engines": fixture-private-value', 'detection file must be a readable JSON object'],
   ['missing engines', JSON.stringify({}), 'detection JSON must include engines'],

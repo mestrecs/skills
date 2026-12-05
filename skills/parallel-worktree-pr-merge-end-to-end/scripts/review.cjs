@@ -10,6 +10,7 @@ const path = require('path');
 const common = require('./common.cjs');
 const { BLOCK_LIMIT, SEPARATION_REQUIRED, parseSeparation, reviewHistory, roundInstructions } = require('./review-round.cjs');
 const { loadConfig, repoRoot } = require('./config.cjs');
+const { createForge } = require('./forge.cjs');
 
 // ---------- pure decisions ----------
 
@@ -232,11 +233,17 @@ function main(argv) {
 function reviewPr({ f, separated, dir, cfg, rel }) {
   const rc = cfg.review;
 
-  const view = common.gh(['pr', 'view', f.pr, '--repo', cfg.repo, '--json', 'headRefOid,headRefName,title,body']);
-  if (view.status !== 0) { console.error('could not read PR ' + f.pr + ': ' + view.stderr.trim()); return 2; }
-  const pr = JSON.parse(view.stdout);
+  let pr;
+  try { pr = createForge(cfg, dir).viewPr(f.pr); } catch (error) {
+    console.error('could not read PR ' + f.pr + ': ' + error.message);
+    return 2;
+  }
   const head = common.gitOut(dir, ['rev-parse', 'HEAD']);
-  if (head !== pr.headRefOid) { console.error('local HEAD is not the PR head; push first (local ' + head.slice(0, 8) + ', PR ' + String(pr.headRefOid).slice(0, 8) + ')'); return 2; }
+  if (head !== pr.headSha) { console.error('local HEAD is not the PR head; push first (local ' + head.slice(0, 8) + ', PR ' + String(pr.headSha).slice(0, 8) + ')'); return 2; }
+  if (cfg.forge === 'gitlab' && common.gitOut(dir, ['rev-parse', '--abbrev-ref', 'HEAD']) !== pr.headBranch) {
+    console.error('local branch is not the MR source branch');
+    return 2;
+  }
 
   const base = common.gitOut(dir, ['rev-parse', 'origin/' + cfg.baseBranch]);
   const history = reviewHistory((args) => common.gitOut(dir, args), base, head, rel, parseReviewFile);
@@ -307,7 +314,7 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
     common.git(dir, ['add', '--', rel]);
     const c = common.git(dir, ['commit', '-m', 'review: PR ' + f.pr + ' ' + verdict, '--', rel]);
     if (c.status !== 0) { console.error('[review] could not commit the review file: ' + (c.stderr || c.stdout).trim()); return 3; }
-    const push = common.git(dir, ['push', 'origin', 'HEAD:refs/heads/' + pr.headRefName]);
+    const push = common.git(dir, ['push', 'origin', 'HEAD:refs/heads/' + pr.headBranch]);
     if (push.status !== 0) { console.error('[review] could not push the review: ' + push.stderr.trim()); return 3; }
     console.error('[review] ' + verdict + ' by ' + pick.engine + ' -> ' + rel);
     console.log(JSON.stringify({ engine: pick.engine, fixCommitMs }));
