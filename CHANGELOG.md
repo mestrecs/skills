@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.3.0
 
 - Added optional rotation across separately signed-in Codex homes for helpers and reviews, with account-level quota checks and existing engine fallback when all accounts are at ceiling.
 - Documented the per-chat helper and reviewer switches in the README, including how to return to Claude.
