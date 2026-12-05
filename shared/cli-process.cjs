@@ -75,7 +75,7 @@ function liveSlots(dir) {
 // Reserve before counting so overlapping starts cannot both claim the last slot.
 // Two starts that collide on the last slot both back off for a random moment and try
 // again, so one of them gets it instead of both being refused.
-function reserveHelper(dir, limit, attempts = 6) {
+function reserveHelper(dir, limit, { attempts = 6, backoff = () => sleepSync(50 + Math.floor(Math.random() * 250)) } = {}) {
   fs.mkdirSync(dir, { recursive: true });
   const slot = path.join(dir, String(process.pid));
   const release = () => { try { fs.rmdirSync(slot); } catch (_) {} };
@@ -91,7 +91,7 @@ function reserveHelper(dir, limit, attempts = 6) {
     if (live.length <= limit) return release;
     release();
     if (attempt >= attempts) throw new Error('all helper slots are occupied (limit ' + limit + ')');
-    sleepSync(50 + Math.floor(Math.random() * 250));
+    backoff(attempt);
   }
 }
 

@@ -62,7 +62,32 @@ test('names that are not pids are ignored', () => {
   }
 });
 
-test('two helpers starting at the same moment for the last slot: exactly one gets it', async () => {
+test('a start that finds the last slot taken backs off and gets it once the other leaves', () => {
+  const dir = slotsDir();
+  try {
+    const other = path.join(dir, String(process.ppid));
+    fs.mkdirSync(other);
+    let waits = 0;
+    const release = reserveHelper(dir, 1, { backoff: () => { waits++; fs.rmdirSync(other); } });
+    assert.strictEqual(waits, 1);
+    assert.ok(fs.existsSync(path.join(dir, String(process.pid))));
+    release();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('without retries the same start is refused (what colliding starts used to get)', () => {
+  const dir = slotsDir();
+  try {
+    fs.mkdirSync(path.join(dir, String(process.ppid)));
+    assert.throws(() => reserveHelper(dir, 1, { attempts: 1 }), /occupied/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('two real processes asking for one slot at once: exactly one gets it', async () => {
   const { spawn } = require('node:child_process');
   const dir = slotsDir();
   const lib = path.join(__dirname, '..', 'cli-process.cjs');
