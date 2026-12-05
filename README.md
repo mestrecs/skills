@@ -262,7 +262,7 @@ The rules and the reason behind each one are in [`method.md`](skills/parallel-wo
 
 **Do I need all five skills?** Each skill works alone. Install the ones you want with `--skill <name>`.
 
-**What can the cleanup sweep remove?** By default it previews. With `--apply`, it removes eligible merged worktrees and local branches and prunes stale worktree registrations. Remote branch deletion also requires `--remote` or a repo setting. Orphan folders, old PRs/MRs, submodule pointers and deploy drift appear in the report for follow-up.
+**What can the cleanup sweep remove?** By default it previews. With `--apply`, it removes eligible merged worktrees and local branches and prunes stale worktree registrations. Remote branch deletion requires `--apply --remote` every time. Orphan folders, old PRs/MRs, submodule pointers and deploy drift appear in the report for follow-up.
 
 ## Roadmap
 

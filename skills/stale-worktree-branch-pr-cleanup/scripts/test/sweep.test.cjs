@@ -217,6 +217,14 @@ test('preview preserves every ref and lists live branches, apply prunes only tra
   assert.equal(git(w.repo, 'tag', '--list'), 'local-only');
 });
 
+test('apply prunes only the refs that origin maps', (t) => {
+  const w = world(t);
+  git(w.repo, 'config', '--replace-all', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main');
+  git(w.repo, 'update-ref', 'refs/remotes/origin/rescue', w.base);
+  assert.equal(run(w, ['--apply']).status, 0);
+  assert.equal(gitResult(w.repo, 'show-ref', '--verify', '--quiet', 'refs/remotes/origin/rescue').status, 0);
+});
+
 test('holds dirty, untracked, locked, recent, ahead, rebasing, protected and current worktrees', (t) => {
   const w = world(t);
   const dirty = wt(w, 'dirty');

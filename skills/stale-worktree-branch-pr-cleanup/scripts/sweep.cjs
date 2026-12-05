@@ -252,10 +252,14 @@ function sweep(repo, cwd, flags, add) {
   const { root, commonDir, entries } = repo;
   const fetch = ['fetch', '--no-recurse-submodules', '--no-prune-tags', '--no-tags', '--refmap='];
   const liveHeads = flags.apply ? null : remoteHeads(root);
-  // Preview needs the objects without updating any refs. Restrict apply's
-  // refspec too, so configured tag mappings cannot prune tags.
+  // Preview needs the objects without updating any refs. Apply uses only origin's
+  // configured branch refspecs: tag mappings never prune tags, and refs that
+  // origin does not map are never pruned.
+  const branchSpecs = (out(root, ['config', '--get-all', 'remote.origin.fetch']) || '')
+    .split(/\r?\n/).filter((spec) => /^\+?refs\/heads\//.test(spec));
   const fetched = flags.apply ?
-    git(root, [...fetch, '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*']) :
+    git(root, [...fetch, '--prune', 'origin',
+      ...(branchSpecs.length ? branchSpecs : ['+refs/heads/*:refs/remotes/origin/*'])]) :
     liveHeads?.length && git(root, ['-c', 'remote.origin.followRemoteHEAD=never',
       ...fetch, '--no-prune', '--no-write-fetch-head', '--stdin', 'origin'],
     { input: [...new Set(liveHeads.map((branch) => branch.sha))].join('\n') + '\n' });
