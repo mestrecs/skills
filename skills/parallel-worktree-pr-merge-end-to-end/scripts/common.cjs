@@ -10,9 +10,10 @@ const GIT_VARS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'G
 
 // Environment for every child process. Inherited git location variables are removed,
 // otherwise a command could act on a different repository than the one we mean.
+// Names are compared in upper case: Windows treats "git_dir" and "GIT_DIR" as the same variable.
 function cleanEnv(extra) {
   const env = Object.assign({}, process.env);
-  for (const k of GIT_VARS) delete env[k];
+  for (const k of Object.keys(env)) if (GIT_VARS.includes(k.toUpperCase())) delete env[k];
   return Object.assign(env, extra || {});
 }
 

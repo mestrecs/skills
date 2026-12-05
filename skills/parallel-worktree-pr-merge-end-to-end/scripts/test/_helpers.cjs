@@ -5,7 +5,19 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const cp = require('child_process');
-const { cleanEnv } = require('../common.cjs');
+// Environment for test children. Windows matches variable names case-insensitively, so a
+// leftover "git_dir" or "fake_engine_fix" would still reach git or the fake engine: drop every
+// spelling of the names the tests control, then set ours.
+const DROP = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR',
+  'FAKE_ENGINE_FIX', 'FAKE_ENGINE_PROMPT', 'FAKE_CHECKS_FAIL']);
+function testEnv(extra) {
+  const ours = new Set(Object.keys(extra).map((k) => k.toUpperCase()));
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!DROP.has(k.toUpperCase()) && !ours.has(k.toUpperCase())) env[k] = v;
+  }
+  return Object.assign(env, extra);
+}
 
 const GIT_ENV = {
   GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com',
@@ -68,7 +80,7 @@ console.log('Looked at the diff.\\nVERDICT: ' + v);
 `;
 
 function git(cwd, args) {
-  const r = cp.spawnSync('git', args, { cwd, encoding: 'utf8', env: cleanEnv(GIT_ENV) });
+  const r = cp.spawnSync('git', args, { cwd, encoding: 'utf8', env: testEnv(GIT_ENV) });
   if (r.error) throw r.error;
   if (r.status !== 0) throw new Error('git ' + args.join(' ') + ': ' + r.stderr);
   return r.stdout.trim();
@@ -108,15 +120,12 @@ function makeWorld(overrides) {
   fs.writeFileSync(engine, FAKE_ENGINE);
   const missing = path.join(tmp, 'does-not-exist.cjs');
   const state = path.join(tmp, 'gh-state.json');
-  const env = cleanEnv({
+  const env = testEnv({
     ...GIT_ENV, PARALLEL_PR_POLL_MS: '50',
     PARALLEL_PR_HOME: home, PARALLEL_PR_GH: ghStub, FAKE_GH_STATE: state, FAKE_ORIGIN: origin,
     PARALLEL_PR_BIN_CLAUDE: engine, PARALLEL_PR_BIN_CODEX: missing, PARALLEL_PR_BIN_GEMINI: missing,
     FAKE_ENGINE_VERDICT: 'APPROVE',
   });
-  delete env.FAKE_ENGINE_FIX;
-  delete env.FAKE_ENGINE_PROMPT;
-  delete env.FAKE_CHECKS_FAIL;
   return { tmp, origin, repo, home, state, engine, missing, env, wtRoot: path.join(tmp, 'widgets-wt') };
 }
 

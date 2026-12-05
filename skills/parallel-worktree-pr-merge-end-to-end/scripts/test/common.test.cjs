@@ -52,6 +52,18 @@ test('cleanEnv drops inherited git location variables', () => {
   }
 });
 
+test('cleanEnv drops every spelling of a git location variable', () => {
+  const previous = process.env.git_work_tree;
+  process.env.git_work_tree = '/nowhere';
+  try {
+    const env = c.cleanEnv();
+    assert.deepStrictEqual(Object.keys(env).filter((k) => k.toUpperCase() === 'GIT_WORK_TREE'), []);
+  } finally {
+    if (previous === undefined) delete process.env.git_work_tree;
+    else process.env.git_work_tree = previous;
+  }
+});
+
 test('assertSafeArg rejects shell metacharacters', () => {
   assert.strictEqual(c.assertSafeArg('gpt-5.1', 'm'), 'gpt-5.1');
   assert.throws(() => c.assertSafeArg('x; rm -rf /', 'm'));
