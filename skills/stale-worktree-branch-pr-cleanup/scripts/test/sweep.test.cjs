@@ -303,7 +303,7 @@ test('keeps ignored files but removes a worktree with only an ignored link', (t)
 
 test('removes a worktree whose only ignored content is build output', (t) => {
   const w = world(t);
-  fs.appendFileSync(path.join(w.repo, '.git', 'info', 'exclude'), '\nnode_modules/\n/target\n/.env\n*.log\n');
+  fs.appendFileSync(path.join(w.repo, '.git', 'info', 'exclude'), '\nnode_modules/\n/target\n/dist\n/.env\n*.log\n');
   const fill = (folder, ...files) => {
     for (const file of files) {
       fs.mkdirSync(path.dirname(path.join(folder, file)), { recursive: true });
@@ -311,24 +311,33 @@ test('removes a worktree whose only ignored content is build output', (t) => {
     }
   };
   const junk = wt(w, 'junk');
-  fill(junk, 'node_modules/pkg/index.js', 'packages/app/node_modules/dep/a.js', 'target/debug/app');
+  fill(junk, 'node_modules/pkg/index.js', 'node_modules/pkg/test/cert.pem', 'node_modules/pkg/.env.example',
+    'packages/app/node_modules/dep/a.js', 'target/debug/app');
   const secret = wt(w, 'secret');
   fill(secret, 'node_modules/pkg/index.js', '.env');
   const looseFile = wt(w, 'loose');
   fill(looseFile, 'build/run.log');
+  const buriedEnv = wt(w, 'buried-env');
+  fill(buriedEnv, 'dist/assets/app.js', 'dist/config/.env.local');
+  const buriedKey = wt(w, 'buried-key');
+  fill(buriedKey, 'target/debug/app', 'target/server.key');
+  const packageEnv = wt(w, 'package-env');
+  fill(packageEnv, 'node_modules/pkg/.env');
   const preview = run(w);
   assert.equal(item(preview, 'worktree', junk).action, 'wouldRemove');
-  assert.match(item(preview, 'worktree', junk).reason,
-    /with build output (?=.*node_modules\/)(?=.*packages\/app\/node_modules\/)(?=.*target\/)/);
+  const listed = item(preview, 'worktree', junk).reason.split('with build output ')[1].split(', ').sort();
+  assert.deepEqual(listed, ['node_modules/', 'packages/app/node_modules/', 'target/']);
   assert.ok(fs.existsSync(path.join(junk, 'node_modules', 'pkg', 'index.js')));
   const result = run(w, ['--apply']);
   assert.equal(result.status, 0);
   assert.equal(item(result, 'worktree', junk).action, 'removed');
   assert.ok(!fs.existsSync(junk));
-  assert.equal(item(result, 'worktree', secret).reason, 'has ignored files: .env');
-  assert.ok(fs.existsSync(path.join(secret, '.env')));
-  assert.equal(item(result, 'worktree', looseFile).reason, 'has ignored files: build/run.log');
-  assert.ok(fs.existsSync(path.join(looseFile, 'build', 'run.log')));
+  const kept = [[secret, '.env'], [looseFile, 'build/run.log'], [buriedEnv, 'dist/config/.env.local'],
+    [buriedKey, 'target/server.key'], [packageEnv, 'node_modules/pkg/.env']];
+  for (const [folder, file] of kept) {
+    assert.equal(item(result, 'worktree', folder).reason, 'has ignored files: ' + file);
+    assert.ok(fs.existsSync(path.join(folder, ...file.split('/'))));
+  }
 });
 
 test('a clean commit made while the worktree is locked prevents removal', (t) => {

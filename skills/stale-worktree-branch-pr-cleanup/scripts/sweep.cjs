@@ -112,6 +112,29 @@ function isBuildOutput(name) {
   return name.endsWith('/') && BUILD_DIRS.has(name.split('/').at(-2));
 }
 
+// Personal files someone may have dropped inside a build folder. Git lists an
+// ignored folder once, so its contents are checked here before removal.
+// Installed packages ship test keys and certificates, so inside package
+// folders only .env files count.
+const PACKAGE_DIRS = new Set(['node_modules', '.venv', 'venv', '.tox']);
+const ENV_FILE = /^\.env(?!\.(?:example|sample|template|dist)$)(?:\..+)?$/i;
+const KEY_FILE = /\.(?:pem|key|p12|pfx|jks|keystore)$|^id_(?:rsa|dsa|ecdsa|ed25519)$/i;
+
+function personalFileIn(root, name) {
+  const start = name.replace(/\/$/, '');
+  const pending = [{ rel: start, inPackage: PACKAGE_DIRS.has(start.split('/').at(-1)) }];
+  while (pending.length) {
+    const { rel, inPackage } = pending.pop();
+    for (const item of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+      const child = rel + '/' + item.name;
+      if (item.isSymbolicLink()) continue;
+      if (item.isDirectory()) pending.push({ rel: child, inPackage: inPackage || PACKAGE_DIRS.has(item.name) });
+      else if (ENV_FILE.test(item.name) || (!inPackage && KEY_FILE.test(item.name))) return child;
+    }
+  }
+  return null;
+}
+
 function assessWorktree(entry, root, cwd, protectedNames, staleMs, now, evidence) {
   if (identity(entry.path) === identity(root)) return 'main worktree';
   if (contains(entry.path, cwd)) return 'current worktree';
@@ -134,8 +157,9 @@ function assessWorktree(entry, root, cwd, protectedNames, staleMs, now, evidence
     for (const record of records) {
       const name = record.slice(3);
       if (isLinkedPath(entry.path, name)) continue;
-      if (isBuildOutput(name)) buildOutput.push(name);
-      else ignored.push(name);
+      const personal = isBuildOutput(name) ? personalFileIn(entry.path, name) : name;
+      if (personal) ignored.push(personal);
+      else buildOutput.push(name);
       if (ignored.length === 3) break;
     }
     if (ignored.length) return 'has ignored files: ' + ignored.join(', ');

@@ -2,7 +2,7 @@
 
 ## v0.4.1
 
-- `stale-worktree-branch-pr-cleanup` now removes a merged, idle worktree whose only ignored content is whole build folders (`node_modules`, `target`, `dist`, `build`, `.next`, `.venv`, `__pycache__` and similar caches), so the disk space they hold is freed. Any other ignored file, such as `.env`, still keeps the worktree. The worktree status check lists an ignored folder once instead of every file in it.
+- `stale-worktree-branch-pr-cleanup` now removes a merged, idle worktree whose only ignored content is whole build folders (`node_modules`, `target`, `dist`, `build`, `.next`, `.venv`, `__pycache__` and similar caches), so the disk space they hold is freed. Any other ignored file, such as `.env`, still keeps the worktree, and so does a `.env`, key or certificate file found inside a build folder. The worktree status check lists an ignored folder once instead of every file in it.
 
 ## v0.4.0
 
