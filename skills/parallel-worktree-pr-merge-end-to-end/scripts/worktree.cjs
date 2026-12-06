@@ -2,6 +2,7 @@
 // One isolated worktree + branch per task, outside the main checkout.
 //   node worktree.cjs new <task-slug>      -> prints the new folder
 //   node worktree.cjs list
+//   node worktree.cjs own-deps              -> (inside a task worktree) drop the shared dependency links
 //   node worktree.cjs remove <slug> [--delete-branch]
 const fs = require('fs');
 const path = require('path');
@@ -99,6 +100,18 @@ function createWorktree(cwd, rawSlug) {
   return { dir, branch, notes };
 }
 
+// Replaces the shared dependency links of the current task worktree with nothing,
+// so the next install creates a private folder there. The shared folder is untouched.
+function ownDependencies(cwd) {
+  const top = gitOut(cwd, ['rev-parse', '--path-format=absolute', '--show-toplevel']);
+  const root = mainRoot(cwd);
+  if (path.resolve(top) === path.resolve(root)) {
+    throw Object.assign(new Error('run this inside a task worktree, not in the main checkout'), { exitCode: 2 });
+  }
+  const cfg = loadConfig(root);
+  return cfg.linkDependencies.map((dep) => ({ dep, result: removeLink(path.join(top, dep)) }));
+}
+
 function removeWorktree(cwd, rawSlug, deleteBranch) {
   const slug = slugify(rawSlug);
   const root = mainRoot(cwd);
@@ -136,6 +149,13 @@ function main(argv) {
       for (const w of items) console.log((w.branch || '(detached)') + '\t' + w.path);
       return 0;
     }
+    if (cmd === 'own-deps') {
+      for (const r of ownDependencies(process.cwd())) {
+        console.error('[worktree] ' + r.dep + ': ' + (r.result === 'removed' ? 'shared link removed' : r.result));
+      }
+      console.error('[worktree] install the dependencies in this worktree now; the shared folder was not touched');
+      return 0;
+    }
     if (cmd === 'remove' && rest[0]) {
       const r = removeWorktree(process.cwd(), rest[0], !!flags['delete-branch']);
       console.error('[worktree] removed ' + r.dir);
@@ -145,10 +165,10 @@ function main(argv) {
     console.error('[worktree] ' + e.message);
     return e.exitCode || 2;
   }
-  console.error('usage: worktree.cjs new <task-slug> | list | remove <slug> [--delete-branch]');
+  console.error('usage: worktree.cjs new <task-slug> | list | own-deps | remove <slug> [--delete-branch]');
   return 2;
 }
 
-module.exports = { slugify, parseWorktreeList, removeLink, removeAllLinks, createWorktree, removeWorktree };
+module.exports = { slugify, parseWorktreeList, removeLink, removeAllLinks, createWorktree, ownDependencies, removeWorktree };
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));

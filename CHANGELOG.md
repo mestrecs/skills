@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.2
+
+- A task worktree that changes dependencies no longer writes into the shared dependency folder. `worktree.cjs own-deps` drops the linked `linkDependencies` folders in the current worktree so the next install creates a private copy there. The git guard has a new `sharedDependencies` rule (on by default) that denies package installs in a task worktree while the link is still in place. Delivery refuses a branch that changes a lockfile, `.npmrc` or a dependency field of `package.json` while the link is still in place, so its tests run on the packages the branch declares, and reminds you to install in the main checkout after the merge.
+
 ## v0.4.1
 
 - `stale-worktree-branch-pr-cleanup` now removes a merged, idle worktree whose only ignored content is whole build folders (`node_modules`, `target`, `dist`, `build`, `.next`, `.venv`, `__pycache__` and similar caches), so the disk space they hold is freed. Any other ignored file, such as `.env`, still keeps the worktree, and so does a `.env`, key or certificate file found inside a build folder. The worktree status check lists an ignored folder once instead of every file in it.

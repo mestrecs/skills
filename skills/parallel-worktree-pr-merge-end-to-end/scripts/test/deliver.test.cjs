@@ -5,6 +5,18 @@ const http = require('http');
 const d = require('../deliver.cjs');
 const cl = require('../cleanup.cjs');
 
+test('dependencyChanges: lockfiles and dependency fields count, scripts-only package.json edits do not', () => {
+  const base = { 'package.json': JSON.stringify({ scripts: { t: 'a' }, dependencies: { x: '1' } }),
+    'web/package.json': JSON.stringify({ dependencies: { y: '1' } }) };
+  const head = { 'package.json': JSON.stringify({ scripts: { t: 'b' }, dependencies: { x: '1' } }),
+    'web/package.json': JSON.stringify({ dependencies: { y: '2' } }), 'new/package.json': '{}', 'bad/package.json': '{' };
+  const read = (map) => (f) => (Object.hasOwn(map, f) ? map[f] : null);
+  const files = ['package.json', 'web/package.json', 'new/package.json', 'bad/package.json', 'package-lock.json',
+    'sub/yarn.lock', '.npmrc', 'src/app.js', 'docs/package.json.md'];
+  assert.deepStrictEqual(d.dependencyChanges(files, read(base), read(head)),
+    ['web/package.json', 'new/package.json', 'bad/package.json', 'package-lock.json', 'sub/yarn.lock', '.npmrc']);
+});
+
 test('needRetest: base moved or code changed since the tests; review files do not count', () => {
   const same = { testedHead: 'h1', testedBase: 'b1', head: 'h1', baseNow: 'b1', filesSinceTested: [] };
   assert.strictEqual(d.needRetest(same), false);

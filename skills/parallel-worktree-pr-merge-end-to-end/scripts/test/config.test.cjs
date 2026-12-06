@@ -102,7 +102,7 @@ for (const [label, repoSettings, detected, engines] of [
       review: { ...cfgMod.DEFAULTS.review, engines },
       helpers: { ...cfgMod.DEFAULTS.helpers, engines },
     });
-    assert.deepStrictEqual(cfg.guard.rules, { basePush: true, noVerify: true, manualPrMerge: true, mainCheckout: true });
+    assert.deepStrictEqual(cfg.guard.rules, { basePush: true, noVerify: true, manualPrMerge: true, mainCheckout: true, sharedDependencies: true });
     assert.deepStrictEqual(cfgMod.validateConfig(cfg), []);
     fs.writeFileSync(configFile, output);
     assert.strictEqual(run('--validate', configFile), '');

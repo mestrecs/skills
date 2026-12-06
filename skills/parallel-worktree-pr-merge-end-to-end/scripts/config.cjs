@@ -8,7 +8,7 @@ const { git, engineRun, parseFlags, tryCreateLock, releaseLock, sleepSync } = re
 const { originRemote, validGitLabRepo, detectForge, glabClient } = require('./forge-host.cjs');
 
 const CONFIG_FILE = '.parallel-pr.json';
-const GUARD_RULES = { basePush: true, noVerify: true, manualPrMerge: true, mainCheckout: true };
+const GUARD_RULES = { basePush: true, noVerify: true, manualPrMerge: true, mainCheckout: true, sharedDependencies: true };
 const GUARD_HOOKS = {
   claude: { file: '.claude/settings.json', event: 'PreToolUse', matcher: 'Bash' },
   codex: { file: '.codex/hooks.json', event: 'PreToolUse', matcher: 'Bash|shell' },
@@ -91,7 +91,7 @@ function validateConfig(cfg) {
   if (!isObj(cfg.guard) || !isObj(cfg.guard.rules)) {
     e.push('guard.rules must be an object');
   } else if (Object.entries(cfg.guard.rules).some(([rule, enabled]) => !Object.hasOwn(GUARD_RULES, rule) || typeof enabled !== 'boolean')) {
-    e.push('guard.rules accepts booleans for basePush, noVerify, manualPrMerge and mainCheckout');
+    e.push('guard.rules accepts booleans for basePush, noVerify, manualPrMerge, mainCheckout and sharedDependencies');
   }
   const p = cfg.parallel || {};
   if (!Number.isInteger(p.suiteSlots) || p.suiteSlots < 1) e.push('parallel.suiteSlots must be an integer >= 1');

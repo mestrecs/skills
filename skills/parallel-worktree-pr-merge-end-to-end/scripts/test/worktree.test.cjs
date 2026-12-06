@@ -49,6 +49,20 @@ test('remove: unlinks the dependency WITHOUT following it, the main checkout kee
   assert.notStrictEqual(h.git(w.repo, ['branch', '--list', 'pr/to-remove']).length > 0, true, 'branch deleted');
 });
 
+test('own-deps: drops the shared link in a task worktree and leaves the shared folder alone', () => {
+  const w = h.makeWorld();
+  const dir = h.newTask(w, 'new-deps');
+  const r = h.node(w, 'worktree.cjs', ['own-deps'], dir);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stderr, /node_modules: shared link removed/);
+  assert.ok(!fs.existsSync(path.join(dir, 'node_modules')), 'the worktree has no dependency link left');
+  assert.strictEqual(fs.readFileSync(path.join(w.repo, 'node_modules', 'dep.txt'), 'utf8'), 'dependency\n', 'shared folder intact');
+  const again = h.node(w, 'worktree.cjs', ['own-deps'], dir);
+  assert.strictEqual(again.status, 0, again.stderr);
+  assert.match(again.stderr, /node_modules: absent/);
+  assert.notStrictEqual(h.node(w, 'worktree.cjs', ['own-deps']).status, 0, 'refused in the main checkout');
+});
+
 test('removeLink never deletes a real folder', () => {
   const d = h.tmpDir('ppr-link-');
   fs.mkdirSync(path.join(d, 'real'));

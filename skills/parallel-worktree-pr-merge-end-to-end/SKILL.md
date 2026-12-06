@@ -29,6 +29,7 @@ Use it when two or more chats (or a chat and a human) may touch the same repo at
 | Install the project's git guard | `node scripts/config.cjs --install-guard [--tools claude,codex,gemini]` | 0, 2 |
 | Start a task in its own worktree | `node scripts/worktree.cjs new <task-slug>` | 0 path printed, 2 error |
 | List or remove worktrees | `node scripts/worktree.cjs list` / `remove <slug> [--delete-branch]` | 0, 2 |
+| Give a task worktree its own dependency folders | `node scripts/worktree.cjs own-deps` (run inside the worktree, then install) | 0, 2 in the main checkout |
 | Run any heavy command through the queue | `node scripts/test-queue.cjs [--timeout <s>] -- <command...>` | the command's own, 124 gave up waiting |
 | Ask another model to review a PR | `node scripts/review.cjs --pr <n> [--dir <wt>] [--engine <name>] [--max-wait <s>] [--separated "..."]` | 0 written, 2 usage, 3 no engine or usable verdict, 6 separation required |
 | Deliver the task | `node scripts/deliver.cjs --dir <wt> --body <file> [--title "..."] [--max-wait <s>] [--separated "..."]` | see the table below |
@@ -70,7 +71,7 @@ How to ask, per tool:
 
 ## The loop, for every task
 
-1. `node scripts/worktree.cjs new <task-slug>` cuts branch `pr/<slug>` from the latest remote base into `worktreeDir`, links `linkDependencies`, and prints the path. Work only there.
+1. `node scripts/worktree.cjs new <task-slug>` cuts branch `pr/<slug>` from the latest remote base into `worktreeDir`, links `linkDependencies`, and prints the path. Work only there. If the task adds, removes or upgrades a package, run `node scripts/worktree.cjs own-deps` in the worktree first and install there: the linked folder is shared by every worktree, and delivery refuses a branch that changes dependencies while the link is still in place.
 2. Do the work. Commit **only the files you touched, by name**.
 3. Write the PR body to a file: what the person asked (their words), a `Left out:` line, what changed, which test proves it.
 4. `node scripts/deliver.cjs --dir <worktree> --body <file>`. It merges the latest base into the branch, runs the quick check and queued tests, pushes, creates or updates the PR or MR, and runs required review. Under the merge lock it re-syncs, re-tests if the base moved or code changed, checks the gate and merges only the tested SHA. It then cleans up the worktree and checks deployment health.

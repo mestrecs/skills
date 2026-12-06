@@ -10,7 +10,7 @@ Each rule is followed by **Why**: a short, anonymous case of what went wrong wit
 **A2. A dirty shared checkout is normal, not an error.** Never clean, reset or stash it to "tidy up".
 **Why:** a chat discarded "stray" changes that were another chat's unsaved work.
 
-**A3. Link dependencies instead of reinstalling.** `node_modules` (or the equivalent) is linked into the worktree: a junction on Windows, a symlink elsewhere. Removal must unlink first, without following the link.
+**A3. Link dependencies instead of reinstalling.** `node_modules` (or the equivalent) is linked into the worktree: a junction on Windows, a symlink elsewhere. Removal must unlink first, without following the link. A task that changes dependencies drops the link first (`worktree.cjs own-deps`) and installs its own copy, so the shared folder never holds one branch's packages and its tests run on the packages the branch declares.
 **Why:** a recursive delete followed a link and emptied the shared dependency folder for every chat.
 
 **A4. Commit only the files you touched, named one by one.** Never `git add -A` or `git add .`. For files several chats edit (changelogs, defect logs), look at that file's diff before committing.

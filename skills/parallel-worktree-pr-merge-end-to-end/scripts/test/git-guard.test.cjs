@@ -161,6 +161,27 @@ for (const tool of Object.keys(toolSettings)) {
     }
   });
 
+  test(tool + ' denies installs through a shared dependency link in a task worktree', () => {
+    const linked = (dir) => ({ ...guard.systemDeps, isLink: (file) => path.resolve(file) === path.resolve(dir, 'node_modules') });
+    const withLink = (command, cwd) => guard.decide(input(tool, command, cwd), linked(task));
+    for (const command of ['npm install left-pad', 'npm ci', 'npm i', 'yarn', 'yarn add left-pad', 'pnpm add -D x', 'bun install',
+      'npm test && npm install', 'npm.cmd uninstall x']) {
+      assertDenied(tool, withLink(command, task), /own-deps/, command);
+    }
+    assertDenied(tool, withLink('npm install', nested), /own-deps/, 'subfolder of the worktree');
+    for (const command of ['npm test', 'npm run build', 'npm install -g some-cli', 'npx tsc', 'yarn test']) {
+      assert.equal(withLink(command, task), null, command);
+    }
+    assert.equal(guard.decide(input(tool, 'npm install', main), linked(main)), null, 'main checkout may install');
+    assert.equal(decide(input(tool, 'npm install', task)), null, 'no link in the worktree');
+    try {
+      setConfig(main, { ...baseConfig, guard: { rules: { sharedDependencies: false } } });
+      assert.equal(withLink('npm install', task), null, 'rule disabled');
+    } finally {
+      setConfig(main);
+    }
+  });
+
   test(tool + ' exchanges JSON through the hook executable', () => {
     const run = (command, toolInput) => execFileSync(process.execPath, [hookScript], { encoding: 'utf8',
       input: JSON.stringify({ ...input(tool, command, task), ...toolInput }),
@@ -172,6 +193,17 @@ for (const tool of Object.keys(toolSettings)) {
     assert.equal(execFileSync(process.execPath, [hookScript], { encoding: 'utf8', input: 'invalid JSON' }), '');
   });
 }
+
+test('writesDependencies knows the package manager write commands', () => {
+  for (const [name, words] of [['npm', ['npm', 'install']], ['npm', ['npm', '--silent', 'ci']], ['yarn', ['yarn']],
+    ['pnpm', ['pnpm', 'up']], ['bun', ['bun', 'add', 'x']], ['npm', ['npm', 'rebuild']]]) {
+    assert.equal(guard.writesDependencies(name, words), true, words.join(' '));
+  }
+  for (const [name, words] of [['npm', ['npm', 'run', 'install']], ['npm', ['npm', 'i', '--global', 'x']],
+    ['npm', ['npm']], ['yarn', ['yarn', 'build']], ['git', ['git', 'add', '.']], ['bun', ['bun', 'test']]]) {
+    assert.equal(guard.writesDependencies(name, words), false, words.join(' '));
+  }
+});
 
 test('push reads effective config in one listing and honors command-line overrides', () => {
   const prefix = 'git -c push.default=upstream -c branch.feature.remote=origin ';

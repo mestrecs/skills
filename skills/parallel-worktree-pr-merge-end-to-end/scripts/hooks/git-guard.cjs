@@ -408,12 +408,44 @@ function denial(action, args, repo, config, query) {
   return null;
 }
 
+// Package manager subcommands that write into the project's dependency folder.
+const DEPENDENCY_WRITES = {
+  npm: new Set(['install', 'i', 'in', 'ins', 'inst', 'insta', 'instal', 'isnt', 'isnta', 'isntal', 'isntall', 'add',
+    'ci', 'clean-install', 'ic', 'install-clean', 'isntall-clean', 'install-test', 'it', 'install-ci-test', 'cit',
+    'uninstall', 'unlink', 'un', 'remove', 'rm', 'r', 'update', 'up', 'upgrade', 'udpate', 'dedupe', 'ddp',
+    'prune', 'link', 'ln', 'rebuild', 'rb']),
+  pnpm: new Set(['install', 'i', 'add', 'remove', 'rm', 'uninstall', 'un', 'update', 'up', 'upgrade', 'prune',
+    'link', 'ln', 'unlink', 'rebuild', 'rb', 'dedupe', 'import']),
+  yarn: new Set(['', 'install', 'add', 'remove', 'upgrade', 'up', 'dedupe', 'link', 'unlink']),
+  bun: new Set(['install', 'i', 'add', 'a', 'remove', 'rm', 'update', 'link', 'unlink']),
+};
+
+// PURE. True when a package manager call would write the local dependency folder.
+function writesDependencies(name, words) {
+  const subcommands = DEPENDENCY_WRITES[name];
+  if (!subcommands) return false;
+  const args = words.slice(1);
+  if (args.some((arg) => arg === '-g' || arg === '--global' || arg === '--location=global')) return false;
+  const sub = args.find((arg) => !arg.startsWith('-')) ?? '';
+  return subcommands.has(sub);
+}
+
+function sharedDependencyDenial(repo, config, isLink) {
+  if (typeof isLink !== 'function' || repo.main || config.guard?.rules?.sharedDependencies === false) return null;
+  const linked = (config.linkDependencies ?? DEFAULTS.linkDependencies)
+    .filter((dep) => isLink(path.join(repo.root, dep)));
+  if (!linked.length) return null;
+  return linked.join(', ') + ' in this worktree is a link to the folder every chat shares, so installing here ' +
+    'changes it for all of them. Give this worktree its own folder first: run node <skill>/scripts/worktree.cjs ' +
+    'own-deps in the worktree, then install.';
+}
+
 function hasForce(args) {
   const { options } = parseArgs(args, CLEAN_OPTIONS_WITH_VALUE);
   return options.has('f') || options.has('--force');
 }
 
-function decide(input, { windows, gitOut: runGit, readConfig: getConfig, isDirectory }) {
+function decide(input, { windows, gitOut: runGit, readConfig: getConfig, isDirectory, isLink }) {
   const tool = typeof input?.tool_name === 'string' ? input.tool_name.toLowerCase() : '';
   const gemini = input?.hook_event_name === 'BeforeTool' && tool === 'run_shell_command';
   const preTool = input?.hook_event_name === 'PreToolUse' && (tool === 'bash' || tool === 'shell');
@@ -426,6 +458,9 @@ function decide(input, { windows, gitOut: runGit, readConfig: getConfig, isDirec
   const directories = [];
   const repos = new Map();
   const powershell = windows && tool !== 'bash';
+  const deny = (reason) => gemini ? { decision: 'deny', reason } : { hookSpecificOutput: {
+    hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason,
+  } };
   for (const { words, operator, boundary } of commands(args.command, powershell)) {
     if (boundary === '(') {
       directories.push({ cwd, previousOperator, locations });
@@ -464,6 +499,15 @@ function decide(input, { windows, gitOut: runGit, readConfig: getConfig, isDirec
       }
       continue;
     }
+    if (writesDependencies(name, words)) {
+      const key = JSON.stringify([cwd]);
+      if (!repos.has(key)) repos.set(key, repository(cwd, runGit, windows));
+      const repo = repos.get(key);
+      const config = repo && getConfig(repo);
+      const reason = config && sharedDependencyDenial(repo, config, isLink);
+      if (reason) return deny(reason);
+      continue;
+    }
     const manualMerge = (name === 'gh' && words[1] === 'pr' && words[2] === 'merge') ||
       (name === 'glab' && ((words[1] === 'mr' && ['merge', 'accept'].includes(words[2])) ||
         (words[1] === 'api' && words.slice(2).some((word) => /(?:^|\/)merge_requests\/\d+\/merge\/?(?:\?|$)/.test(word)))));
@@ -486,10 +530,7 @@ function decide(input, { windows, gitOut: runGit, readConfig: getConfig, isDirec
     });
     // A failed git query lets this command through, but the next commands are still checked.
     if (queryFailed || !reason) continue;
-    if (gemini) return { decision: 'deny', reason };
-    return { hookSpecificOutput: {
-      hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason,
-    } };
+    return deny(reason);
   }
   return null;
 }
@@ -499,6 +540,8 @@ const systemDeps = {
   readConfig,
   windows: process.platform === 'win32',
   isDirectory: (dir) => fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory(),
+  // Windows junctions also report as symbolic links.
+  isLink: (file) => fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() === true,
 };
 
 function main() {
@@ -519,4 +562,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { decide, systemDeps };
+module.exports = { decide, systemDeps, writesDependencies };

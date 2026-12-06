@@ -102,6 +102,30 @@ function changedFiles(dir, from, to) {
   return r.status === 0 ? r.stdout.split(/\r?\n/).filter(Boolean) : [];
 }
 
+const NODE_LOCKFILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|pnpm-workspace\.yaml|bun\.lockb?|\.npmrc|\.yarnrc(?:\.yml)?)$/;
+const PACKAGE_DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies',
+  'bundleDependencies', 'bundledDependencies', 'overrides', 'resolutions', 'workspaces', 'pnpm', 'packageManager'];
+
+// PURE given the readers. Changed files that change what gets installed: any lockfile or
+// package manager config, and package.json files whose dependency fields differ.
+function dependencyChanges(files, readBase, readHead) {
+  return files.filter((file) => {
+    if (NODE_LOCKFILE.test(file)) return true;
+    if (!/(?:^|\/)package\.json$/.test(file)) return false;
+    const parse = (text) => { try { return text == null ? null : JSON.parse(text); } catch (_) { return undefined; } };
+    const before = parse(readBase(file));
+    const after = parse(readHead(file));
+    if (before === undefined || after === undefined || !before !== !after) return true;
+    if (!before) return false;
+    return PACKAGE_DEPENDENCY_FIELDS.some((field) => JSON.stringify(before[field]) !== JSON.stringify(after[field]));
+  });
+}
+
+function showFile(dir, ref, file) {
+  const r = common.git(dir, ['show', ref + ':' + file]);
+  return r.status === 0 ? r.stdout : null;
+}
+
 function remoteHead(dir, branch) {
   const r = common.git(dir, ['ls-remote', 'origin', 'refs/heads/' + branch]);
   return r.status === 0 ? (r.stdout.split(/\s+/)[0] || null) : null;
@@ -293,6 +317,17 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
     return 0;
   }
 
+  // tests must run on this branch's own dependencies, never on the shared folder
+  const depFiles = dependencyChanges(files, (f) => showFile(dir, 'origin/' + base, f), (f) => showFile(dir, 'HEAD', f));
+  if (depFiles.length) {
+    const linked = cfg.linkDependencies.filter((dep) => fs.lstatSync(path.join(dir, dep), { throwIfNoEntry: false })?.isSymbolicLink());
+    if (linked.length) {
+      throw new Stop(2, 'this branch changes dependencies (' + depFiles.slice(0, 3).join(', ') + ') but ' + linked.join(', ') +
+        ' is still the shared link: run worktree.cjs own-deps in the worktree, install there, then deliver again');
+    }
+    say('this branch changes dependencies: after it merges, install them in the main checkout so new worktrees link the new set');
+  }
+
   // 2. quick check, tests, push
   if (cfg.quickCheckCommand) {
     const q = time('quickCheck', () => common.run(cfg.quickCheckCommand, [], { cwd: dir, shell: true }));
@@ -464,7 +499,7 @@ function waitForChecks(cfg, forge, n, head, dir, testedBase) {
   }
 }
 
-module.exports = { deliver, needRetest, decideGate, isDocsOnly, dirtyFiles, inWindow, checkHealth, shellQuote };
+module.exports = { deliver, needRetest, decideGate, isDocsOnly, dirtyFiles, inWindow, checkHealth, shellQuote, dependencyChanges };
 
 if (require.main === module) {
   deliver(process.argv.slice(2)).then((code) => process.exit(code), (e) => {
