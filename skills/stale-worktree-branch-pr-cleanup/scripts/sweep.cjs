@@ -117,12 +117,12 @@ function isBuildOutput(name) {
 // Installed packages ship test keys and certificates, so inside package
 // folders only .env files count.
 const PACKAGE_DIRS = new Set(['node_modules', '.venv', 'venv', '.tox']);
-const ENV_FILE = /^\.env(?!\.(?:example|sample|template|dist)$)(?:\..+)?$/i;
+const ENV_FILE = /^\.env(?!\.(?:example|sample|template|dist)$)/i;
 const KEY_FILE = /\.(?:pem|key|p12|pfx|jks|keystore)$|^id_(?:rsa|dsa|ecdsa|ed25519)$/i;
 
 function personalFileIn(root, name) {
   const start = name.replace(/\/$/, '');
-  const pending = [{ rel: start, inPackage: PACKAGE_DIRS.has(start.split('/').at(-1)) }];
+  const pending = [{ rel: start, inPackage: start.split('/').some((part) => PACKAGE_DIRS.has(part)) }];
   while (pending.length) {
     const { rel, inPackage } = pending.pop();
     for (const item of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {

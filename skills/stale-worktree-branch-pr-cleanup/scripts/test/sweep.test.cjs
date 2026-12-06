@@ -323,6 +323,13 @@ test('removes a worktree whose only ignored content is build output', (t) => {
   fill(buriedKey, 'target/debug/app', 'target/server.key');
   const packageEnv = wt(w, 'package-env');
   fill(packageEnv, 'node_modules/pkg/.env');
+  const envrc = wt(w, 'envrc');
+  fill(envrc, 'dist/.envrc');
+  // Git lists the nested build folder itself when the package folder is not ignored.
+  fs.appendFileSync(path.join(w.repo, '.git', 'info', 'exclude'),
+    '\n!/vendored/node_modules/\n/vendored/node_modules/pkg/dist/\n');
+  const nested = wt(w, 'nested');
+  fill(nested, 'vendored/node_modules/pkg/dist/test.pem');
   const preview = run(w);
   assert.equal(item(preview, 'worktree', junk).action, 'wouldRemove');
   const listed = item(preview, 'worktree', junk).reason.split('with build output ')[1].split(', ').sort();
@@ -332,8 +339,9 @@ test('removes a worktree whose only ignored content is build output', (t) => {
   assert.equal(result.status, 0);
   assert.equal(item(result, 'worktree', junk).action, 'removed');
   assert.ok(!fs.existsSync(junk));
+  assert.equal(item(result, 'worktree', nested).action, 'removed');
   const kept = [[secret, '.env'], [looseFile, 'build/run.log'], [buriedEnv, 'dist/config/.env.local'],
-    [buriedKey, 'target/server.key'], [packageEnv, 'node_modules/pkg/.env']];
+    [buriedKey, 'target/server.key'], [packageEnv, 'node_modules/pkg/.env'], [envrc, 'dist/.envrc']];
   for (const [folder, file] of kept) {
     assert.equal(item(result, 'worktree', folder).reason, 'has ignored files: ' + file);
     assert.ok(fs.existsSync(path.join(folder, ...file.split('/'))));
