@@ -301,6 +301,36 @@ test('keeps ignored files but removes a worktree with only an ignored link', (t)
   assert.ok(fs.existsSync(path.join(target, 'one')));
 });
 
+test('removes a worktree whose only ignored content is build output', (t) => {
+  const w = world(t);
+  fs.appendFileSync(path.join(w.repo, '.git', 'info', 'exclude'), '\nnode_modules/\n/target\n/.env\n*.log\n');
+  const fill = (folder, ...files) => {
+    for (const file of files) {
+      fs.mkdirSync(path.dirname(path.join(folder, file)), { recursive: true });
+      fs.writeFileSync(path.join(folder, file), 'fixture');
+    }
+  };
+  const junk = wt(w, 'junk');
+  fill(junk, 'node_modules/pkg/index.js', 'packages/app/node_modules/dep/a.js', 'target/debug/app');
+  const secret = wt(w, 'secret');
+  fill(secret, 'node_modules/pkg/index.js', '.env');
+  const looseFile = wt(w, 'loose');
+  fill(looseFile, 'build/run.log');
+  const preview = run(w);
+  assert.equal(item(preview, 'worktree', junk).action, 'wouldRemove');
+  assert.match(item(preview, 'worktree', junk).reason,
+    /with build output (?=.*node_modules\/)(?=.*packages\/app\/node_modules\/)(?=.*target\/)/);
+  assert.ok(fs.existsSync(path.join(junk, 'node_modules', 'pkg', 'index.js')));
+  const result = run(w, ['--apply']);
+  assert.equal(result.status, 0);
+  assert.equal(item(result, 'worktree', junk).action, 'removed');
+  assert.ok(!fs.existsSync(junk));
+  assert.equal(item(result, 'worktree', secret).reason, 'has ignored files: .env');
+  assert.ok(fs.existsSync(path.join(secret, '.env')));
+  assert.equal(item(result, 'worktree', looseFile).reason, 'has ignored files: build/run.log');
+  assert.ok(fs.existsSync(path.join(looseFile, 'build', 'run.log')));
+});
+
 test('a clean commit made while the worktree is locked prevents removal', (t) => {
   const w = world(t);
   const folder = wt(w, 'committed');

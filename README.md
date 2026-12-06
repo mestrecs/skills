@@ -24,7 +24,7 @@ Five skills for running several AI coding chats on one repo. Deliver changes in 
 | 2 | [**Codex and Gemini helpers**](#choose-who-helps-and-who-reviews)<br/>`codex-gemini-subagents-for-claude-code` | Claude Code hands subagent work to Codex or Gemini per chat, and a hook blocks Claude subagents you did not choose. | `--skill codex-gemini-subagents-for-claude-code` |
 | 3 | [**Cross-model review**](#choose-who-helps-and-who-reviews)<br/>`cross-model-code-review-codex-gemini-claude` | A different model reviews each PR, may commit small bounded fixes, and writes a verdict valid for one commit. | `--skill cross-model-code-review-codex-gemini-claude` |
 | 4 | [**Model routing**](#choose-who-helps-and-who-reviews)<br/>`claude-code-subagent-model-routing` | Claude subagents run on Haiku for search and Sonnet for judgment; Opus only on the third attempt, enforced by a hook. | `--skill claude-code-subagent-model-routing` |
-| 5 | [**Repo cleanup**](#keep-the-repo-clean) &nbsp;*new in v0.4.0*<br/>`stale-worktree-branch-pr-cleanup` | One sweep finds merged worktrees and branches, old PRs or MRs, orphan folders, lagging submodule pointers and deploy drift. Previews first, removes only what is safe. | `--skill stale-worktree-branch-pr-cleanup` |
+| 5 | [**Repo cleanup**](#keep-the-repo-clean) &nbsp;*new in v0.4.0*<br/>`stale-worktree-branch-pr-cleanup` | One sweep finds merged worktrees and branches (and frees the `node_modules`, `target` or `dist` inside them), old PRs or MRs, orphan folders, lagging submodule pointers and deploy drift. Previews first, removes only what is safe. | `--skill stale-worktree-branch-pr-cleanup` |
 
 Each skill works on its own. Together they cover the whole life of a change: start in a worktree, get help from another model, get reviewed by another model, merge, and sweep up afterwards.
 
@@ -114,7 +114,7 @@ flowchart TD
 
 | Skill | Use when | What you get |
 | --- | --- | --- |
-| [`stale-worktree-branch-pr-cleanup`](skills/stale-worktree-branch-pr-cleanup/SKILL.md) | Merged branches and worktrees are piling up, or you want a janitor pass after parallel chats | A whole-repo preview, an apply mode for safe removals, and a report on orphan folders, old PRs/MRs, lagging submodule pointers and deploy drift. |
+| [`stale-worktree-branch-pr-cleanup`](skills/stale-worktree-branch-pr-cleanup/SKILL.md) | Merged branches and worktrees are piling up, or you want a janitor pass after parallel chats | A whole-repo preview, an apply mode for safe removals that also frees the build folders inside merged worktrees (`node_modules`, `target`, `dist`), and a report on orphan folders, old PRs/MRs, lagging submodule pointers and deploy drift. |
 
 ```mermaid
 flowchart TD

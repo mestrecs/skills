@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.1
+
+- `stale-worktree-branch-pr-cleanup` now removes a merged, idle worktree whose only ignored content is whole build folders (`node_modules`, `target`, `dist`, `build`, `.next`, `.venv`, `__pycache__` and similar caches), so the disk space they hold is freed. Any other ignored file, such as `.env`, still keeps the worktree. The worktree status check lists an ignored folder once instead of every file in it.
+
 ## v0.4.0
 
 - Added `stale-worktree-branch-pr-cleanup`, a fifth skill: a standalone, dry-run-first repo sweep that removes merged, clean and idle worktrees and branches (squash merges only by exact head SHA) and reports orphan folders, old PRs/MRs, submodule lag and deploy drift.

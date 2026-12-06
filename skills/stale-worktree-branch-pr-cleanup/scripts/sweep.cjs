@@ -101,6 +101,17 @@ function isLinkedPath(dir, name) {
   return false;
 }
 
+// Ignored folders that a build or an install recreates. A worktree whose only
+// ignored content is whole folders with these names can be removed. Anything
+// else ignored (.env, local data, single files) still keeps the worktree.
+const BUILD_DIRS = new Set(['node_modules', 'target', 'dist', 'build', '.next', '.nuxt', '.svelte-kit',
+  '.turbo', '.parcel-cache', '.vite', '.cache', 'coverage', '__pycache__', '.pytest_cache', '.mypy_cache',
+  '.ruff_cache', '.gradle', '.venv', 'venv', '.tox']);
+
+function isBuildOutput(name) {
+  return name.endsWith('/') && BUILD_DIRS.has(name.split('/').at(-2));
+}
+
 function assessWorktree(entry, root, cwd, protectedNames, staleMs, now, evidence) {
   if (identity(entry.path) === identity(root)) return 'main worktree';
   if (contains(entry.path, cwd)) return 'current worktree';
@@ -113,18 +124,22 @@ function assessWorktree(entry, root, cwd, protectedNames, staleMs, now, evidence
     if (!dir || !top || identity(top) !== identity(entry.path)) return 'cannot verify worktree';
     if (activeOperation(dir)) return 'Git operation in progress';
     if (!entry.branch) return 'no branch (detached HEAD)';
-    const status = git(entry.path, ['status', '--porcelain', '-z', '--ignored', '--untracked-files=all', '--ignore-submodules=none']);
+    // "matching" lists an ignored folder once instead of every file inside it.
+    const status = git(entry.path, ['status', '--porcelain', '-z', '--ignored=matching', '--untracked-files=all', '--ignore-submodules=none']);
     if (status.status !== 0) return 'cannot verify worktree status';
     const records = status.stdout.split('\0').filter(Boolean);
     if (records.some((record) => !record.startsWith('!! '))) return 'has uncommitted changes';
     const ignored = [];
+    const buildOutput = [];
     for (const record of records) {
       const name = record.slice(3);
       if (isLinkedPath(entry.path, name)) continue;
-      ignored.push(name);
+      if (isBuildOutput(name)) buildOutput.push(name);
+      else ignored.push(name);
       if (ignored.length === 3) break;
     }
     if (ignored.length) return 'has ignored files: ' + ignored.join(', ');
+    entry.buildOutput = buildOutput.slice(0, 3);
     const tip = out(entry.path, ['show', '-s', '--format=%ct', entry.head, '--']);
     const index = fs.statSync(path.join(dir, 'index'));
     if (!/^\d+$/.test(tip) || !index.isFile()) return 'cannot verify worktree age';
@@ -293,7 +308,8 @@ function sweep(repo, cwd, flags, add) {
     let keep = assess(entry);
     if (!keep && flags.apply) keep = removeWorktree(root, entry, assess, baseRef, base);
     if (!keep && !flags.apply) wouldRemove.add(identity(entry.path));
-    add('worktree', entry.path, keep ? 'kept' : mutation, keep || evidence(entry.branch, entry.head).reason);
+    const output = entry.buildOutput?.length ? ', with build output ' + entry.buildOutput.join(', ') : '';
+    add('worktree', entry.path, keep ? 'kept' : mutation, keep || evidence(entry.branch, entry.head).reason + output);
   }
 
   const held = operationBranches(commonDir);
