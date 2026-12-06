@@ -107,6 +107,10 @@ const PACKAGE_DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalD
   'bundleDependencies', 'bundledDependencies', 'overrides', 'resolutions', 'workspaces', 'pnpm', 'packageManager',
   'peerDependenciesMeta', 'dependenciesMeta'];
 
+// Plain name -> version maps, where key order means nothing.
+const ORDER_FREE_FIELDS = new Set(['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies',
+  'peerDependenciesMeta', 'dependenciesMeta']);
+
 // PURE. JSON with object keys sorted, so reordering a dependency list is not a change.
 function canonical(value) {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
@@ -125,7 +129,10 @@ function dependencyChanges(files, readBase, readHead) {
     const after = parse(readHead(file));
     // unreadable on both sides: the diff listed it, so count it rather than guess
     if (before === undefined || after === undefined || !before !== !after || (before === null && after === null)) return true;
-    return PACKAGE_DEPENDENCY_FIELDS.some((field) => canonical(before[field]) !== canonical(after[field]));
+    // overrides, resolutions and package manager settings can depend on key order: compare them as written
+    const same = (field) => (ORDER_FREE_FIELDS.has(field) ? canonical : JSON.stringify)(before[field]) ===
+      (ORDER_FREE_FIELDS.has(field) ? canonical : JSON.stringify)(after[field]);
+    return PACKAGE_DEPENDENCY_FIELDS.some((field) => !same(field));
   });
 }
 

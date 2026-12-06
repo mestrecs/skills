@@ -420,18 +420,26 @@ const DEPENDENCY_WRITES = {
   bun: new Set(['install', 'i', 'add', 'a', 'remove', 'rm', 'update', 'link', 'unlink']),
 };
 
-// Options whose value is the next word, so the value is not read as the subcommand.
+// Options whose value may be the next word, so the value is not read as the subcommand.
 const DEPENDENCY_VALUE_OPTIONS = new Set(['--prefix', '--dir', '-C', '--cwd', '--loglevel', '--userconfig',
-  '--globalconfig', '--cache', '--registry', '--workspace', '--filter', '-F', '--reporter', '--tag', '--omit', '--include']);
-// Options that point the install at another folder.
-const DEPENDENCY_DIR_OPTIONS = new Set(['--prefix', '--dir', '-C', '--cwd']);
+  '--globalconfig', '--cache', '--registry', '--workspace', '--filter', '-F', '--reporter', '--tag', '--omit',
+  '--include', '--location']);
+// Per manager: options that take a value only there, and the option that points the install at another folder.
+const DEPENDENCY_MANAGER_OPTIONS = {
+  npm: { values: ['-w'], dirs: ['--prefix'] },
+  pnpm: { values: [], dirs: ['--dir', '-C'] },
+  yarn: { values: [], dirs: ['--cwd'] },
+  bun: { values: [], dirs: ['--cwd'] },
+};
 
 // PURE. When a package manager call writes a local dependency folder, returns { dir }: the folder
 // option it was given (relative to the shell directory) or null. Returns null for anything else.
 function dependencyWrite(name, words) {
   const subcommands = DEPENDENCY_WRITES[name];
   if (!subcommands) return null;
-  let global = false;
+  const own = DEPENDENCY_MANAGER_OPTIONS[name];
+  let globalFlag = false;
+  let location = null;
   let dir = null;
   let sub = null;
   const args = words.slice(1);
@@ -439,14 +447,19 @@ function dependencyWrite(name, words) {
     const arg = args[i];
     const eq = arg.indexOf('=');
     const option = arg.startsWith('-') && eq > 0 ? arg.slice(0, eq) : arg;
-    const value = option !== arg ? arg.slice(eq + 1) : DEPENDENCY_VALUE_OPTIONS.has(arg) ? args[++i] : undefined;
-    if (option === '-g' || option === '--global') global = value === undefined || value === 'true';
-    else if (option === '--no-global') global = false;
-    else if (option === '--location') global = value === 'global';
-    else if (DEPENDENCY_DIR_OPTIONS.has(option)) dir = value ?? dir;
+    let value = option !== arg ? arg.slice(eq + 1) : undefined;
+    if (value === undefined && (DEPENDENCY_VALUE_OPTIONS.has(arg) || own.values.includes(arg))) value = args[++i];
+    if (option === '-g' || option === '--global') {
+      // npm reads a following true/false as the flag's value
+      if (value === undefined && /^(?:true|false)$/.test(args[i + 1] ?? '')) value = args[++i];
+      globalFlag = value === undefined || value === 'true';
+    } else if (option === '--no-global') globalFlag = false;
+    else if (option === '--location') location = value ?? null;
+    else if (own.dirs.includes(option)) dir = value ?? dir;
     else if (!arg.startsWith('-') && sub === null) sub = arg;
   }
-  if (global) return null;
+  // npm: --global wins over --location; either one makes the install global
+  if (globalFlag || location === 'global') return null;
   if (sub === null && name === 'yarn' && args.some((arg) => /^(?:-v|--version|-h|--help)$/.test(arg))) return null;
   return subcommands.has(sub ?? '') ? { dir } : null;
 }

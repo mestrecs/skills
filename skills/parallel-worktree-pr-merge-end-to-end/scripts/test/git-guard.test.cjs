@@ -172,7 +172,8 @@ for (const tool of Object.keys(toolSettings)) {
       assertDenied(tool, withLink(command, task), /own-deps/, command);
     }
     assertDenied(tool, withLink('npm install', nested), /own-deps/, 'subfolder of the worktree');
-    for (const command of ['npm --loglevel error install', 'npm -g --no-global install', 'npm --location=project i']) {
+    for (const command of ['npm --loglevel error install', 'npm -g --no-global install', 'npm --location=project i',
+      'npm --location project install', 'npm -w web install', 'npm --global false install', 'npm install --dir=' + JSON.stringify(main)]) {
       assertDenied(tool, withLink(command, task), /own-deps/, command);
     }
     // the folder option, not the shell directory, decides which checkout is installed
@@ -182,7 +183,7 @@ for (const tool of Object.keys(toolSettings)) {
     }
     assert.equal(withLink('npm install --prefix ' + JSON.stringify(main), task), null, 'install aimed at the main checkout');
     for (const command of ['npm test', 'npm run build', 'npm install -g some-cli', 'npx tsc', 'yarn test', 'yarn --version',
-      'yarn --help', 'npm --global=true install x']) {
+      'yarn --help', 'npm --global=true install x', 'npm -g --location=project install x', 'pnpm -w add x -g']) {
       assert.equal(withLink(command, task), null, command);
     }
     assert.equal(guard.decide(input(tool, 'npm install', main), linked(main)), null, 'main checkout may install');
