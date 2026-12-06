@@ -421,15 +421,16 @@ const DEPENDENCY_WRITES = {
 };
 
 // Options whose value may be the next word, so the value is not read as the subcommand.
-const DEPENDENCY_VALUE_OPTIONS = new Set(['--prefix', '--dir', '-C', '--cwd', '--loglevel', '--userconfig',
+const DEPENDENCY_VALUE_OPTIONS = new Set(['--loglevel', '--userconfig',
   '--globalconfig', '--cache', '--registry', '--workspace', '--filter', '-F', '--reporter', '--tag', '--omit',
   '--include', '--location']);
-// Per manager: options that take a value only there, and the option that points the install at another folder.
+// Per manager: options that take a value only there, and the options that point the install at another
+// folder. Another manager's folder option is not one (npm ignores --dir), so it takes no value.
 const DEPENDENCY_MANAGER_OPTIONS = {
-  npm: { values: ['-w'], dirs: ['--prefix'] },
-  pnpm: { values: [], dirs: ['--dir', '-C'] },
-  yarn: { values: [], dirs: ['--cwd'] },
-  bun: { values: [], dirs: ['--cwd'] },
+  npm: { values: ['-w', '--prefix'], dirs: ['--prefix'] },
+  pnpm: { values: ['--dir', '-C'], dirs: ['--dir', '-C'] },
+  yarn: { values: ['--cwd'], dirs: ['--cwd'] },
+  bun: { values: ['--cwd'], dirs: ['--cwd'] },
 };
 
 // PURE. When a package manager call writes a local dependency folder, returns { dir }: the folder

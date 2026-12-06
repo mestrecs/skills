@@ -173,7 +173,7 @@ for (const tool of Object.keys(toolSettings)) {
     }
     assertDenied(tool, withLink('npm install', nested), /own-deps/, 'subfolder of the worktree');
     for (const command of ['npm --loglevel error install', 'npm -g --no-global install', 'npm --location=project i',
-      'npm --location project install', 'npm -w web install', 'npm --global false install', 'npm install --dir=' + JSON.stringify(main)]) {
+      'npm --location project install', 'npm -w web install', 'npm --global false install', 'npm install --dir=' + JSON.stringify(main), 'npm --dir install', 'npm -C install']) {
       assertDenied(tool, withLink(command, task), /own-deps/, command);
     }
     // the folder option, not the shell directory, decides which checkout is installed
