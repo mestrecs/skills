@@ -48,6 +48,21 @@ test('e2e: conflict with base (exit 5)', () => {
   assert.strictEqual(h.git(dir, ['status', '--porcelain']).replace(/\?\? node_modules/, '').trim(), '', 'merge aborted, worktree left clean');
 });
 
+test('e2e: a dependency change is refused while node_modules is the shared link, and passes after own-deps', () => {
+  const w = h.makeWorld();
+  const before = h.mainSha(w);
+  const dir = h.newTask(w, 'deps', { 'package-lock.json': '{"lockfileVersion":3}\n' });
+  const r = h.deliver(w, dir);
+  assert.strictEqual(r.status, 2, r.stderr);
+  assert.match(r.stderr, /own-deps/);
+  assert.strictEqual(h.ghState(w).prs.length, 0, 'no PR while the link is in place');
+  assert.strictEqual(h.node(w, 'worktree.cjs', ['own-deps'], dir).status, 0);
+  const ok = h.deliver(w, dir);
+  assert.strictEqual(ok.status, 0, ok.stderr);
+  assert.match(ok.stderr, /install them in the main checkout/);
+  assert.notStrictEqual(h.mainSha(w), before);
+});
+
 test('e2e: uncommitted work is refused (exit 2)', () => {
   const w = h.makeWorld();
   const dir = h.newTask(w, 'dirty');

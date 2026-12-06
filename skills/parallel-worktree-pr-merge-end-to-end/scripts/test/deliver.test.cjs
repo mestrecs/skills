@@ -5,6 +5,14 @@ const http = require('http');
 const d = require('../deliver.cjs');
 const cl = require('../cleanup.cjs');
 
+test('dependencyChanges: key order is not a change, unreadable files and peer metadata are', () => {
+  const base = { 'order/package.json': '{"dependencies":{"a":"1","b":"2"}}', 'meta/package.json': '{}' };
+  const head = { 'order/package.json': '{"dependencies":{"b":"2","a":"1"}}', 'meta/package.json': '{"peerDependenciesMeta":{"x":{"optional":true}}}' };
+  const files = ['order/package.json', 'meta/package.json', 'gone/package.json', 'café/package-lock.json'];
+  assert.deepStrictEqual(d.dependencyChanges(files, (f) => base[f] ?? null, (f) => head[f] ?? null),
+    ['meta/package.json', 'gone/package.json', 'café/package-lock.json']);
+});
+
 test('dependencyChanges: lockfiles and dependency fields count, scripts-only package.json edits do not', () => {
   const base = { 'package.json': JSON.stringify({ scripts: { t: 'a' }, dependencies: { x: '1' } }),
     'web/package.json': JSON.stringify({ dependencies: { y: '1' } }) };

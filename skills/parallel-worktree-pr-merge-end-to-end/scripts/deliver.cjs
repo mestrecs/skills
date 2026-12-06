@@ -98,13 +98,21 @@ function sha(dir, ref) { return common.gitOut(dir, ['rev-parse', ref]); }
 function isAncestor(dir, a, b) { return common.git(dir, ['merge-base', '--is-ancestor', a, b]).status === 0; }
 
 function changedFiles(dir, from, to) {
-  const r = common.git(dir, ['diff', '--name-only', from, to]);
+  const r = common.git(dir, ['-c', 'core.quotePath=false', 'diff', '--name-only', from, to]);
   return r.status === 0 ? r.stdout.split(/\r?\n/).filter(Boolean) : [];
 }
 
 const NODE_LOCKFILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|pnpm-workspace\.yaml|bun\.lockb?|\.npmrc|\.yarnrc(?:\.yml)?)$/;
 const PACKAGE_DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies',
-  'bundleDependencies', 'bundledDependencies', 'overrides', 'resolutions', 'workspaces', 'pnpm', 'packageManager'];
+  'bundleDependencies', 'bundledDependencies', 'overrides', 'resolutions', 'workspaces', 'pnpm', 'packageManager',
+  'peerDependenciesMeta', 'dependenciesMeta'];
+
+// PURE. JSON with object keys sorted, so reordering a dependency list is not a change.
+function canonical(value) {
+  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
+  if (value && typeof value === 'object') return '{' + Object.keys(value).sort().map((k) => JSON.stringify(k) + ':' + canonical(value[k])).join(',') + '}';
+  return JSON.stringify(value);
+}
 
 // PURE given the readers. Changed files that change what gets installed: any lockfile or
 // package manager config, and package.json files whose dependency fields differ.
@@ -115,10 +123,19 @@ function dependencyChanges(files, readBase, readHead) {
     const parse = (text) => { try { return text == null ? null : JSON.parse(text); } catch (_) { return undefined; } };
     const before = parse(readBase(file));
     const after = parse(readHead(file));
-    if (before === undefined || after === undefined || !before !== !after) return true;
-    if (!before) return false;
-    return PACKAGE_DEPENDENCY_FIELDS.some((field) => JSON.stringify(before[field]) !== JSON.stringify(after[field]));
+    // unreadable on both sides: the diff listed it, so count it rather than guess
+    if (before === undefined || after === undefined || !before !== !after || (before === null && after === null)) return true;
+    return PACKAGE_DEPENDENCY_FIELDS.some((field) => canonical(before[field]) !== canonical(after[field]));
   });
+}
+
+// Linked dependency folders still in place at the worktree root. The links were made with the
+// main checkout's config, which may list folders the branch's own config does not.
+function sharedLinks(dir, cfg) {
+  const root = repoRoot(dir);
+  let deps = cfg.linkDependencies;
+  try { deps = [...new Set(deps.concat(loadConfig(mainRoot(dir)).linkDependencies))]; } catch (_) { /* branch config only */ }
+  return deps.filter((dep) => fs.lstatSync(path.join(root, dep), { throwIfNoEntry: false })?.isSymbolicLink());
 }
 
 function showFile(dir, ref, file) {
@@ -309,23 +326,23 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
   let files = changedFiles(dir, 'origin/' + base, 'HEAD');
   if (!files.length) throw new Stop(2, 'nothing to deliver: no difference from ' + base);
 
-  // docs only, straight to base when the owner allows it
-  if (cfg.docsDirectToBase && isDocsOnly(files) && !flags.squash && !flags['wait-for-checks'] && !flags['author-email']) {
-    const p = time('push', () => common.git(dir, ['push', 'origin', 'HEAD:refs/heads/' + base]));
-    if (p.status !== 0) throw new Stop(4, 'direct push to ' + base + ' refused: ' + common.tail(p.stderr, 10));
-    say('docs only: pushed straight to ' + base);
-    return 0;
-  }
-
   // tests must run on this branch's own dependencies, never on the shared folder
   const depFiles = dependencyChanges(files, (f) => showFile(dir, 'origin/' + base, f), (f) => showFile(dir, 'HEAD', f));
   if (depFiles.length) {
-    const linked = cfg.linkDependencies.filter((dep) => fs.lstatSync(path.join(dir, dep), { throwIfNoEntry: false })?.isSymbolicLink());
+    const linked = sharedLinks(dir, cfg);
     if (linked.length) {
       throw new Stop(2, 'this branch changes dependencies (' + depFiles.slice(0, 3).join(', ') + ') but ' + linked.join(', ') +
         ' is still the shared link: run worktree.cjs own-deps in the worktree, install there, then deliver again');
     }
     say('this branch changes dependencies: after it merges, install them in the main checkout so new worktrees link the new set');
+  }
+
+  // docs only, straight to base when the owner allows it
+  if (cfg.docsDirectToBase && !depFiles.length && isDocsOnly(files) && !flags.squash && !flags['wait-for-checks'] && !flags['author-email']) {
+    const p = time('push', () => common.git(dir, ['push', 'origin', 'HEAD:refs/heads/' + base]));
+    if (p.status !== 0) throw new Stop(4, 'direct push to ' + base + ' refused: ' + common.tail(p.stderr, 10));
+    say('docs only: pushed straight to ' + base);
+    return 0;
   }
 
   // 2. quick check, tests, push

@@ -18,6 +18,8 @@ When a recognized push has a destination the guard cannot resolve confidently, `
 
 The rule also blocks `git push -n`, where Git uses `-n` as its dry-run option.
 
+`sharedDependencies` checks the folder the install targets: the shell directory, or the folder given with `--prefix`, `--dir`, `-C` or `--cwd`. It looks at the links at the worktree root, so an install in a nested package with its own `node_modules` is also denied while the root link is in place; `own-deps` clears it.
+
 ## Install at the project level
 
 From the repository, run `node <skill>/scripts/config.cjs --install-guard` to install for detected CLIs. Pass `--tools claude,codex,gemini` with the desired names to use the list from setup. The installer merges into the main checkout's project files and keeps existing hooks. It stages each settings file in its destination directory, flushes it and renames it into place. This also works when the OS temporary directory is on another volume. Malformed settings stop the installation before any settings are changed. A rerun completes files left pending by an interruption. A process killed before the rename can leave a uniquely named staging file beside the original.

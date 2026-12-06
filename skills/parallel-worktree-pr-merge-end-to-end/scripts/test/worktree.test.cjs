@@ -63,6 +63,19 @@ test('own-deps: drops the shared link in a task worktree and leaves the shared f
   assert.notStrictEqual(h.node(w, 'worktree.cjs', ['own-deps']).status, 0, 'refused in the main checkout');
 });
 
+test('dependency links are removed shallowest first and never through another link', () => {
+  const w = h.makeWorld();
+  const shared = path.join(w.repo, 'node_modules');
+  fs.mkdirSync(path.join(shared, 'pkg'));
+  fs.symlinkSync(path.join(shared, 'pkg'), path.join(shared, 'alias'), process.platform === 'win32' ? 'junction' : 'dir');
+  const dir = h.newTask(w, 'nested-deps');
+  const wt = require('../worktree.cjs');
+  assert.deepStrictEqual(wt.removeDependencyLinks(dir, ['node_modules/alias']), [{ dep: 'node_modules/alias', result: 'inside-a-link' }]);
+  assert.ok(fs.lstatSync(path.join(shared, 'alias')).isSymbolicLink(), 'shared link untouched');
+  assert.deepStrictEqual(wt.removeDependencyLinks(dir, ['node_modules/alias', 'node_modules']).map((r) => r.result), ['absent', 'removed']);
+  assert.ok(fs.lstatSync(path.join(shared, 'alias')).isSymbolicLink(), 'shared link still untouched');
+});
+
 test('removeLink never deletes a real folder', () => {
   const d = h.tmpDir('ppr-link-');
   fs.mkdirSync(path.join(d, 'real'));

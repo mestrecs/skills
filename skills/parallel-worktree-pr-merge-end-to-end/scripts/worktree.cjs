@@ -47,6 +47,24 @@ function removeLink(p) {
   return 'removed';
 }
 
+// Removes the dependency links of a worktree, shallowest first. A path reached through a link
+// is skipped ('inside-a-link'): following it would delete inside the shared folder.
+function removeDependencyLinks(top, deps) {
+  const depth = (dep) => path.normalize(dep).split(path.sep).filter(Boolean).length;
+  const results = new Map();
+  for (const dep of [...deps].sort((a, b) => depth(a) - depth(b))) {
+    const parts = path.normalize(dep).split(path.sep).filter(Boolean);
+    let parent = top;
+    let throughLink = false;
+    for (const part of parts.slice(0, -1)) {
+      parent = path.join(parent, part);
+      if (fs.lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) { throughLink = true; break; }
+    }
+    results.set(dep, throughLink ? 'inside-a-link' : removeLink(path.join(top, dep)));
+  }
+  return deps.map((dep) => ({ dep, result: results.get(dep) }));
+}
+
 // Finds links anywhere in a tree without entering them, and removes them.
 function removeAllLinks(dir) {
   let n = 0;
@@ -109,7 +127,7 @@ function ownDependencies(cwd) {
     throw Object.assign(new Error('run this inside a task worktree, not in the main checkout'), { exitCode: 2 });
   }
   const cfg = loadConfig(root);
-  return cfg.linkDependencies.map((dep) => ({ dep, result: removeLink(path.join(top, dep)) }));
+  return removeDependencyLinks(top, cfg.linkDependencies);
 }
 
 function removeWorktree(cwd, rawSlug, deleteBranch) {
@@ -122,7 +140,7 @@ function removeWorktree(cwd, rawSlug, deleteBranch) {
   const links = [];
   if (fs.existsSync(dir)) {
     // 1. unlink dependencies first, so nothing below can reach the main checkout
-    for (const dep of cfg.linkDependencies) links.push(removeLink(path.join(dir, dep)));
+    for (const r of removeDependencyLinks(dir, cfg.linkDependencies)) links.push(r.result);
     removeAllLinks(dir);
     const r = git(root, ['worktree', 'remove', '--force', dir]);
     if (r.status !== 0 && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
@@ -169,6 +187,6 @@ function main(argv) {
   return 2;
 }
 
-module.exports = { slugify, parseWorktreeList, removeLink, removeAllLinks, createWorktree, ownDependencies, removeWorktree };
+module.exports = { slugify, parseWorktreeList, removeLink, removeDependencyLinks, removeAllLinks, createWorktree, ownDependencies, removeWorktree };
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));

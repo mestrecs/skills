@@ -420,14 +420,40 @@ const DEPENDENCY_WRITES = {
   bun: new Set(['install', 'i', 'add', 'a', 'remove', 'rm', 'update', 'link', 'unlink']),
 };
 
+// Options whose value is the next word, so the value is not read as the subcommand.
+const DEPENDENCY_VALUE_OPTIONS = new Set(['--prefix', '--dir', '-C', '--cwd', '--loglevel', '--userconfig',
+  '--globalconfig', '--cache', '--registry', '--workspace', '--filter', '-F', '--reporter', '--tag', '--omit', '--include']);
+// Options that point the install at another folder.
+const DEPENDENCY_DIR_OPTIONS = new Set(['--prefix', '--dir', '-C', '--cwd']);
+
+// PURE. When a package manager call writes a local dependency folder, returns { dir }: the folder
+// option it was given (relative to the shell directory) or null. Returns null for anything else.
+function dependencyWrite(name, words) {
+  const subcommands = DEPENDENCY_WRITES[name];
+  if (!subcommands) return null;
+  let global = false;
+  let dir = null;
+  let sub = null;
+  const args = words.slice(1);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const eq = arg.indexOf('=');
+    const option = arg.startsWith('-') && eq > 0 ? arg.slice(0, eq) : arg;
+    const value = option !== arg ? arg.slice(eq + 1) : DEPENDENCY_VALUE_OPTIONS.has(arg) ? args[++i] : undefined;
+    if (option === '-g' || option === '--global') global = value === undefined || value === 'true';
+    else if (option === '--no-global') global = false;
+    else if (option === '--location') global = value === 'global';
+    else if (DEPENDENCY_DIR_OPTIONS.has(option)) dir = value ?? dir;
+    else if (!arg.startsWith('-') && sub === null) sub = arg;
+  }
+  if (global) return null;
+  if (sub === null && name === 'yarn' && args.some((arg) => /^(?:-v|--version|-h|--help)$/.test(arg))) return null;
+  return subcommands.has(sub ?? '') ? { dir } : null;
+}
+
 // PURE. True when a package manager call would write the local dependency folder.
 function writesDependencies(name, words) {
-  const subcommands = DEPENDENCY_WRITES[name];
-  if (!subcommands) return false;
-  const args = words.slice(1);
-  if (args.some((arg) => arg === '-g' || arg === '--global' || arg === '--location=global')) return false;
-  const sub = args.find((arg) => !arg.startsWith('-')) ?? '';
-  return subcommands.has(sub);
+  return dependencyWrite(name, words) !== null;
 }
 
 function sharedDependencyDenial(repo, config, isLink) {
@@ -499,9 +525,11 @@ function decide(input, { windows, gitOut: runGit, readConfig: getConfig, isDirec
       }
       continue;
     }
-    if (writesDependencies(name, words)) {
-      const key = JSON.stringify([cwd]);
-      if (!repos.has(key)) repos.set(key, repository(cwd, runGit, windows));
+    const install = dependencyWrite(name, words);
+    if (install) {
+      const target = install.dir ? path.resolve(cwd, install.dir) : cwd;
+      const key = JSON.stringify([target]);
+      if (!repos.has(key)) repos.set(key, repository(target, runGit, windows));
       const repo = repos.get(key);
       const config = repo && getConfig(repo);
       const reason = config && sharedDependencyDenial(repo, config, isLink);
@@ -541,7 +569,8 @@ const systemDeps = {
   windows: process.platform === 'win32',
   isDirectory: (dir) => fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory(),
   // Windows junctions also report as symbolic links.
-  isLink: (file) => fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() === true,
+  // An unreadable path counts as no link, like the other checks the guard cannot complete.
+  isLink: (file) => { try { return fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() === true; } catch (_) { return false; } },
 };
 
 function main() {

@@ -162,14 +162,27 @@ for (const tool of Object.keys(toolSettings)) {
   });
 
   test(tool + ' denies installs through a shared dependency link in a task worktree', () => {
-    const linked = (dir) => ({ ...guard.systemDeps, isLink: (file) => path.resolve(file) === path.resolve(dir, 'node_modules') });
+    // git reports the real path (/private/var on macOS, long names on Windows), so compare real folders
+    const real = (p) => fs.realpathSync.native(p);
+    const linked = (dir) => ({ ...guard.systemDeps,
+      isLink: (file) => path.basename(file) === 'node_modules' && real(path.dirname(file)) === real(dir) });
     const withLink = (command, cwd) => guard.decide(input(tool, command, cwd), linked(task));
     for (const command of ['npm install left-pad', 'npm ci', 'npm i', 'yarn', 'yarn add left-pad', 'pnpm add -D x', 'bun install',
       'npm test && npm install', 'npm.cmd uninstall x']) {
       assertDenied(tool, withLink(command, task), /own-deps/, command);
     }
     assertDenied(tool, withLink('npm install', nested), /own-deps/, 'subfolder of the worktree');
-    for (const command of ['npm test', 'npm run build', 'npm install -g some-cli', 'npx tsc', 'yarn test']) {
+    for (const command of ['npm --loglevel error install', 'npm -g --no-global install', 'npm --location=project i']) {
+      assertDenied(tool, withLink(command, task), /own-deps/, command);
+    }
+    // the folder option, not the shell directory, decides which checkout is installed
+    for (const command of ['npm install --prefix ' + JSON.stringify(task), 'pnpm --dir=' + JSON.stringify(task) + ' install',
+      'yarn --cwd ' + JSON.stringify(task) + ' add x']) {
+      assertDenied(tool, guard.decide(input(tool, command, main), linked(task)), /own-deps/, command);
+    }
+    assert.equal(withLink('npm install --prefix ' + JSON.stringify(main), task), null, 'install aimed at the main checkout');
+    for (const command of ['npm test', 'npm run build', 'npm install -g some-cli', 'npx tsc', 'yarn test', 'yarn --version',
+      'yarn --help', 'npm --global=true install x']) {
       assert.equal(withLink(command, task), null, command);
     }
     assert.equal(guard.decide(input(tool, 'npm install', main), linked(main)), null, 'main checkout may install');
@@ -193,6 +206,21 @@ for (const tool of Object.keys(toolSettings)) {
     assert.equal(execFileSync(process.execPath, [hookScript], { encoding: 'utf8', input: 'invalid JSON' }), '');
   });
 }
+
+test('the real link check sees junctions and symlinks, not folders, and never throws', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'git-guard-link-'));
+  try {
+    fs.mkdirSync(path.join(d, 'shared'));
+    fs.mkdirSync(path.join(d, 'own'));
+    fs.symlinkSync(path.join(d, 'shared'), path.join(d, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+    assert.equal(guard.systemDeps.isLink(path.join(d, 'link')), true);
+    assert.equal(guard.systemDeps.isLink(path.join(d, 'own')), false);
+    assert.equal(guard.systemDeps.isLink(path.join(d, 'missing')), false);
+    assert.equal(guard.systemDeps.isLink(' bad'), false);
+  } finally {
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
 
 test('writesDependencies knows the package manager write commands', () => {
   for (const [name, words] of [['npm', ['npm', 'install']], ['npm', ['npm', '--silent', 'ci']], ['yarn', ['yarn']],
