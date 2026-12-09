@@ -108,6 +108,12 @@ function createWorktree(cwd, rawSlug) {
   const add = git(root, ['worktree', 'add', '--no-track', '-b', branch, dir, 'origin/' + base]);
   if (add.status !== 0) throw Object.assign(new Error('git worktree add failed: ' + add.stderr.trim()), { exitCode: 2 });
   const notes = [];
+  // Submodules: a worktree starts with empty submodule folders, and hooks or tests that read them fail.
+  // The objects come from the main checkout's modules, so this does not clone anything again.
+  if (fs.existsSync(path.join(dir, '.gitmodules'))) {
+    const sub = git(dir, ['submodule', 'update', '--init', '--recursive']);
+    if (sub.status !== 0) notes.push('could not initialize submodules: ' + (sub.stderr || '').trim().split(/\r?\n/).slice(-3).join(' '));
+  }
   for (const dep of cfg.linkDependencies) {
     const src = path.join(root, dep);
     const dest = path.join(dir, dep);
@@ -142,12 +148,19 @@ function removeWorktree(cwd, rawSlug, deleteBranch) {
     // 1. unlink dependencies first, so nothing below can reach the main checkout
     for (const r of removeDependencyLinks(dir, cfg.linkDependencies)) links.push(r.result);
     removeAllLinks(dir);
-    const r = git(root, ['worktree', 'remove', '--force', dir]);
-    if (r.status !== 0 && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+    // --force twice: also removes a worktree with initialized submodules or a stale lock.
+    const r = git(root, ['worktree', 'remove', '--force', '--force', dir]);
+    if (r.status !== 0 && fs.existsSync(dir)) {
+      // Windows: a file held open (editor, terminal, indexer) makes rmdir fail with EBUSY. Retry, then leave the
+      // folder for the stale-worktree sweep instead of failing a delivery that already merged.
+      try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); }
+      catch (e) { if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(e.code)) throw e; }
+    }
   }
   git(root, ['worktree', 'prune']);
   if (deleteBranch) git(root, ['branch', '-D', branch]);
-  return { dir, branch };
+  const left = fs.existsSync(dir);
+  return { dir, branch, left };
 }
 
 function main(argv) {
@@ -176,7 +189,9 @@ function main(argv) {
     }
     if (cmd === 'remove' && rest[0]) {
       const r = removeWorktree(process.cwd(), rest[0], !!flags['delete-branch']);
-      console.error('[worktree] removed ' + r.dir);
+      console.error(r.left
+        ? '[worktree] ' + r.dir + ' is locked by another program and was left behind: the stale-worktree sweep removes it later'
+        : '[worktree] removed ' + r.dir);
       return 0;
     }
   } catch (e) {
