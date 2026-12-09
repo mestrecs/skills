@@ -83,3 +83,40 @@ test('worktree new: initializes submodules, so hooks and tests that read them wo
   assert.strictEqual(rm.status, 0, rm.stderr);
   assert.ok(!fs.existsSync(dir), 'a worktree with an initialized submodule is removed too');
 });
+
+test('e2e: mergeGate refuses -> no merge, exit 4 with the command output; passing gate sees the delivery env', () => {
+  const refuse = h.makeWorld({ mergeGate: 'node -e "console.log(\'BODY: missing owner request line\');process.exit(3)"' });
+  const d1 = h.newTask(refuse, 'gate-refuses');
+  const r1 = h.deliver(refuse, d1);
+  assert.strictEqual(r1.status, 4, r1.stderr);
+  assert.match(r1.stderr, /merge gate refused/);
+  assert.match(r1.stderr, /BODY: missing owner request line/);
+  assert.ok(!h.originFiles(refuse).includes('feature.txt'), 'nothing merged');
+
+  const seen = path.join(tmpOut(), 'gate-env.json');
+  const pass = h.makeWorld({ mergeGate: 'node -e "require(\'fs\').writeFileSync(' + JSON.stringify(JSON.stringify(seen)).slice(1, -1) + ', JSON.stringify({pr:process.env.DELIVER_PR,branch:process.env.DELIVER_BRANCH,base:process.env.DELIVER_BASE,head:process.env.DELIVER_HEAD,repo:process.env.DELIVER_REPO}))"' });
+  const d2 = h.newTask(pass, 'gate-passes');
+  const r2 = h.deliver(pass, d2);
+  assert.strictEqual(r2.status, 0, r2.stderr);
+  const env = JSON.parse(fs.readFileSync(seen, 'utf8'));
+  assert.match(env.pr, /^\d+$/);
+  assert.strictEqual(env.branch, 'pr/gate-passes');
+  assert.strictEqual(env.base, 'main');
+  assert.strictEqual(env.repo, 'acme/widgets');
+  assert.match(env.head, /^[0-9a-f]{40}$/);
+  assert.ok(h.originFiles(pass).includes('feature.txt'), 'merged');
+});
+
+test('e2e: deploy command runs from the repo root with the PR number and the merge commit', () => {
+  const seen = path.join(tmpOut(), 'deploy-env.json');
+  const w = h.makeWorld({ deploy: { mode: 'command', command: 'node -e "require(\'fs\').writeFileSync(' + JSON.stringify(JSON.stringify(seen)).slice(1, -1) + ', JSON.stringify({pr:process.env.DELIVER_PR,sha:process.env.DELIVER_MERGE_SHA,cwd:process.cwd()}))"' } });
+  const dir = h.newTask(w, 'deploy-env');
+  const r = h.deliver(w, dir);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const env = JSON.parse(fs.readFileSync(seen, 'utf8'));
+  assert.match(env.pr, /^\d+$/);
+  assert.match(env.sha || '', /^[0-9a-f]{40}$/);
+  assert.strictEqual(fs.realpathSync.native(env.cwd), fs.realpathSync.native(w.repo));
+});
+
+function tmpOut() { return h.tmpDir('ppr-out-'); }
