@@ -47,6 +47,9 @@ const DEFAULTS = {
     maxConcurrent: 3,
     maxFixFiles: 5,
     maxFixLines: 80,
+    // One-pass review: the reviewer fixes and approves; BLOCK only with an OWNER-QUESTION line. 0 = no BLOCK ceiling.
+    singlePass: true,
+    blockCeiling: 0,
     timeoutMinutes: 60,
     auditLog: '~/.engine-switch/review-history.jsonl',
     claude: {
@@ -175,6 +178,8 @@ function validateConfig(cfg) {
   for (const key of ['maxFixFiles', 'maxFixLines']) {
     if (!Number.isSafeInteger(rv[key]) || rv[key] < 0) errors.push('review.' + key + ' must be a non-negative integer');
   }
+  if (rv.singlePass !== undefined && typeof rv.singlePass !== "boolean") errors.push("review.singlePass must be true or false");
+  if (rv.blockCeiling !== undefined && (!Number.isSafeInteger(rv.blockCeiling) || rv.blockCeiling < 0)) errors.push("review.blockCeiling must be a non-negative integer (0 = no ceiling)");
   if (typeof rv.timeoutMinutes !== 'number' || !Number.isFinite(rv.timeoutMinutes) || rv.timeoutMinutes <= 0 || rv.timeoutMinutes * 60_000 > 2_147_483_647) {
     errors.push('review.timeoutMinutes must fit in a positive Node timer');
   }

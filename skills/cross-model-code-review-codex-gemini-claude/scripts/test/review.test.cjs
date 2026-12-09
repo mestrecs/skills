@@ -50,11 +50,13 @@ test('parseArgs validates flags and rejects missing target or bad values', () =>
   assert.equal(r.parseArgs(['--pr', '42', '--separated', ' removed\n  scheduler ']).separated, 'removed scheduler');
 });
 
-test('review covers all failure cases, then uses the fix diff and counts distinct BLOCKs in history', (t) => {
+test('with a ceiling configured, review covers all failure cases, then uses the fix diff and counts distinct BLOCKs in history', (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'es-review-rounds-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const { repo, head } = makeTempRepoWithBranch(tmp);
   const home = path.join(tmp, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ review: { singlePass: false, blockCeiling: 2 } }));
   const capture = path.join(tmp, 'prompt.txt');
   const engine = path.join(tmp, 'reviewer.cjs');
   fs.writeFileSync(engine, `
@@ -575,6 +577,7 @@ test('fallback chain: codex at quota ceiling -> gemini logged out -> claude -p s
   fs.mkdirSync(path.join(userHome, '.codex'), { recursive: true });
   fs.mkdirSync(path.join(userHome, '.claude'), { recursive: true });
   const { repo } = makeTempRepoWithBranch(tmp);
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ review: { singlePass: false } }));
 
   fs.writeFileSync(path.join(home, 'quota-codex.json'), JSON.stringify({ windowPct: 95, weekPct: 20, at: Date.now() }));
 
@@ -829,4 +832,83 @@ test('review result keeps error evidence separate from model text and rejects pa
   assert.deepEqual(r.readReviewResult('gemini', '{"response":"VERDICT: APPROVE","finished_reason":"print_timeout"}'), { text: '', error: '' });
   assert.deepEqual(r.readReviewResult('claude', '{"is_error":true,"result":"not logged in"}'), { text: '', error: 'not logged in' });
   assert.equal(r.validateReviewerChanges('?? example/.env.test\0', 'reviews/REVIEW.md').ok, false);
+});
+
+function onePassFixture(t, lines, edit) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'es-review-onepass-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const { repo, head } = makeTempRepoWithBranch(tmp);
+  const home = path.join(tmp, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const engine = path.join(tmp, 'reviewer.cjs');
+  fs.writeFileSync(engine, [
+    "'use strict';",
+    "const fs = require('fs');",
+    "if (process.argv.includes('--version')) { console.log('claude 2.0.0'); process.exit(0); }",
+    "fs.writeFileSync(process.env.FAKE_PROMPT, fs.readFileSync(0, 'utf8'));",
+    "if (process.env.FAKE_EDIT) fs.writeFileSync('extra.txt', 'x');",
+    "console.log(JSON.stringify({ result: JSON.parse(process.env.FAKE_LINES).join(String.fromCharCode(10)) }));",
+  ].join(String.fromCharCode(10)));
+  const capture = path.join(tmp, 'prompt.txt');
+  const run = () => cp.spawnSync(process.execPath,
+    [REVIEW_SCRIPT, '--base', 'main', '--dir', repo, '--engine', 'claude'], {
+      encoding: 'utf8',
+      env: { ...process.env, ENGINE_SWITCH_HOME: home, ENGINE_SWITCH_BIN_CLAUDE: engine, FAKE_PROMPT: capture,
+        FAKE_LINES: JSON.stringify(lines), ...(edit ? { FAKE_EDIT: '1' } : {}) },
+    });
+  return { tmp, repo, head, home, run, capture };
+}
+
+const QUESTION = 'Should the old price stay for existing customers?';
+
+test('one-pass review: the prompt asks the reviewer to fix and to ask the owner before blocking', (t) => {
+  const f = onePassFixture(t, ['looks fine', 'VERDICT: APPROVE']);
+  const res = f.run();
+  assert.equal(res.status, 0, res.stderr);
+  const prompt = fs.readFileSync(f.capture, 'utf8');
+  assert.ok(prompt.includes('## One pass'));
+  assert.ok(prompt.includes('Do not block for something you can fix'));
+  assert.ok(prompt.includes('OWNER-QUESTION: <the question in one plain sentence>'));
+  assert.ok(prompt.includes('fix budget above'));
+});
+
+test('one-pass review: a BLOCK without an owner question is dropped with the reviewer edits and writes no verdict', (t) => {
+  const f = onePassFixture(t, ['nope', 'VERDICT: BLOCK'], true);
+  const res = f.run();
+  assert.equal(res.status, 3, res.stderr);
+  assert.ok(res.stderr.includes('BLOCK without an OWNER-QUESTION'));
+  assert.equal(git(f.repo, ['rev-parse', 'HEAD']), f.head, 'no verdict commit');
+  assert.equal(git(f.repo, ['status', '--porcelain']), '');
+  assert.ok(!fs.existsSync(path.join(f.repo, 'reviews')), 'no verdict file');
+});
+
+test('one-pass review: a BLOCK with an owner question is written, and there is no BLOCK ceiling', (t) => {
+  const f = onePassFixture(t, ['F1 P1 pricing', 'OWNER-QUESTION: ' + QUESTION, 'VERDICT: BLOCK']);
+  for (let round = 0; round < 4; round++) {
+    const res = f.run();
+    assert.equal(res.status, 0, 'round ' + round + ': ' + res.stderr);
+    assert.ok(res.stdout.includes('VERDICT: BLOCK'));
+    fs.writeFileSync(path.join(f.repo, 'app.js'), 'const round' + round + ' = 1;' + String.fromCharCode(10));
+    git(f.repo, ['commit', '-am', 'round ' + round]);
+  }
+  const report = fs.readFileSync(path.join(f.repo, r.reviewFilePath({ branch: 'feat/billing' })), 'utf8');
+  assert.ok(report.includes('OWNER-QUESTION: ' + QUESTION));
+});
+
+test('one-pass review: with singlePass off a plain BLOCK is written as before', (t) => {
+  const f = onePassFixture(t, ['nope', 'VERDICT: BLOCK']);
+  fs.writeFileSync(path.join(f.home, 'config.json'), JSON.stringify({ review: { singlePass: false } }));
+  const res = f.run();
+  assert.equal(res.status, 0, res.stderr);
+  assert.ok(res.stdout.includes('VERDICT: BLOCK'));
+  assert.ok(!fs.readFileSync(f.capture, 'utf8').includes('## One pass'));
+});
+
+test('config validates review.singlePass and review.blockCeiling', () => {
+  const errors = (review) => cfgMod.validateConfig(cfgMod.mergeDeep(cfgMod.DEFAULTS, { review }));
+  assert.deepEqual(errors({ singlePass: true, blockCeiling: 0 }), []);
+  assert.ok(errors({ singlePass: 'yes' }).join(' ').includes('review.singlePass'));
+  assert.ok(errors({ blockCeiling: -1 }).join(' ').includes('review.blockCeiling'));
+  assert.equal(cfgMod.DEFAULTS.review.singlePass, true);
+  assert.equal(cfgMod.DEFAULTS.review.blockCeiling, 0);
 });

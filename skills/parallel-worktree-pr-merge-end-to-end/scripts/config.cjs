@@ -25,6 +25,12 @@ const DEFAULTS = {
   linkDependencies: ['node_modules'],
   testCommand: null,
   quickCheckCommand: null,
+  // Light tests before a push, the whole suite once on the final head. Off until `command` is set (see focused-tests.cjs).
+  focusedTests: null,
+  // Submodules whose merged pull requests move the pointer when the delivery text cites them: [{ "path": "api", "repo": "owner/api" }].
+  submodules: [],
+  // The delivery writes the PR text itself when --body is left out; useEngine adds the two judgment lines.
+  prBody: { useEngine: true },
   guard: { rules: GUARD_RULES },
   parallel: { suiteSlots: 2, stuckSuiteMinutes: 15, minFreeMemoryGB: 2 },
   review: {
@@ -35,6 +41,9 @@ const DEFAULTS = {
     codex: { model: '<latest>', effort: 'medium', maxWindowPct: 90, maxWeekPct: 80, sharedAccount: false },
     gemini: { model: '<latest>', maxWindowPct: 90, maxWeekPct: 80, sharedAccount: false },
     maxParallel: 2,
+    // One-pass review: the reviewer fixes and approves; BLOCK only with an OWNER-QUESTION line. 0 = no BLOCK ceiling.
+    singlePass: true,
+    blockCeiling: 0,
   },
   helpers: { engines: ['claude'], claude: { search: 'haiku', judgment: 'sonnet', thirdTry: 'opus' } },
   deploy: {
@@ -47,6 +56,8 @@ const DEFAULTS = {
   timezone: 'UTC',
   language: 'en',
   defectLog: 'docs/DEFECTS.md',
+  // Off by default: delivery writes the defect-log entry of a 'fix:' change, AWAITING-PROOF until a proof is given.
+  defectLogAuto: false,
 };
 
 function isObj(x) {
@@ -88,6 +99,19 @@ function validateConfig(cfg) {
   if (cfg.testCommand !== null && (!commands.length || commands.some((cmd) => typeof cmd !== 'string' || !cmd.trim()))) {
     e.push('testCommand must be null, a command string, or a non-empty list of command strings');
   }
+  if (cfg.focusedTests !== null && cfg.focusedTests !== undefined) {
+    const f = cfg.focusedTests;
+    if (!isObj(f) || typeof f.command !== "string" || !f.command.trim() || !/\{(?:tests|files)\}/.test(f.command)) e.push("focusedTests.command must contain {tests} or {files}");
+    else {
+      for (const key of ["testPatterns", "fullSuiteFor"]) {
+        if (f[key] !== undefined && (!Array.isArray(f[key]) || f[key].some((x) => typeof x !== "string" || !x))) e.push("focusedTests." + key + " must be a list of strings");
+      }
+    }
+  }
+  if (!Array.isArray(cfg.submodules) || cfg.submodules.some((s) => !isObj(s) || typeof s.path !== "string" || !/^[\w./-]+$/.test(s.path) || s.path.includes("..") || typeof s.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(s.repo))) e.push("submodules must be a list of { path, repo: owner/name }");
+  if (!isObj(cfg.prBody) || typeof cfg.prBody.useEngine !== "boolean") e.push("prBody.useEngine must be true or false");
+  if (typeof cfg.defectLogAuto !== "boolean") e.push("defectLogAuto must be true or false");
+  if (typeof cfg.defectLog !== "string" || !cfg.defectLog || cfg.defectLog.startsWith("/") || cfg.defectLog.includes("..")) e.push("defectLog must be a relative path inside the repo");
   if (!isObj(cfg.guard) || !isObj(cfg.guard.rules)) {
     e.push('guard.rules must be an object');
   } else if (Object.entries(cfg.guard.rules).some(([rule, enabled]) => !Object.hasOwn(GUARD_RULES, rule) || typeof enabled !== 'boolean')) {
@@ -106,6 +130,8 @@ function validateConfig(cfg) {
     const m = r[n] && r[n].model;
     if (m !== undefined && m !== null && !/^[\w.:\/<>-]+$/.test(m)) e.push('review.' + n + '.model has unsafe characters');
   }
+  if (r.singlePass !== undefined && typeof r.singlePass !== "boolean") e.push("review.singlePass must be true or false");
+  if (r.blockCeiling !== undefined && (!Number.isInteger(r.blockCeiling) || r.blockCeiling < 0)) e.push("review.blockCeiling must be a non-negative integer (0 = no ceiling)");
   const d = cfg.deploy || {};
   if (!['none', 'platform', 'vps-actions', 'vps-ssh', 'command'].includes(d.mode)) e.push('deploy.mode is not valid');
   if (d.mode === 'vps-actions' && cfg.forge === 'gitlab') e.push('deploy.mode vps-actions is GitHub-only');

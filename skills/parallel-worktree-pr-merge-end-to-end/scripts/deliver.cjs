@@ -1,7 +1,8 @@
 'use strict';
 // The whole delivery of one task, from the task's own worktree:
-//   node deliver.cjs --dir <worktree> --body <file|-> [--title "..."] [--max-wait <seconds>]
-//                    [--separated "<what left the change>"] [--squash] [--wait-for-checks] [--author-email <email>]
+//   node deliver.cjs --dir <worktree> [--body <file|->] [--title "..."] [--max-wait <seconds>]
+//                    [--separated "<what left the change>"] [--proof "<what was checked, where>"] [--squash] [--wait-for-checks] [--author-email <email>]
+//   Without --body (or with --body auto) the delivery writes the PR text itself (pr-body.cjs).
 // Exit codes: 0 done | 1 merged, but a post-merge step failed | 2 usage/config error
 //             3 review missing or blocked | 4 gate refused | 5 conflict with base
 //             6 tests red | 7 another delivery holds the merge lock
@@ -11,7 +12,11 @@ const common = require('./common.cjs');
 const { loadConfig, repoRoot, mainRoot } = require('./config.cjs');
 const { createForge } = require('./forge.cjs');
 const review = require('./review.cjs');
-const { BLOCK_LIMIT, SEPARATION_REQUIRED, parseSeparation, reviewHistory } = require('./review-round.cjs');
+const { buildBody } = require('./pr-body.cjs');
+const focusedTests = require('./focused-tests.cjs');
+const { bumpPointers } = require('./submodule-pointer.cjs');
+const defectLog = require('./defect-log.cjs');
+const { blockCeiling, separationMessage, separationRequired, ownerQuestion, parseSeparation, reviewHistory } = require('./review-round.cjs');
 
 const DOC_RE = /\.(md|mdx|rst|txt)$/i;
 
@@ -169,7 +174,10 @@ function syncWithBase(dir, base) {
 }
 
 function runTests(dir, cfg) {
-  const commands = [].concat(cfg.testCommand);
+  return runCommands(dir, [].concat(cfg.testCommand));
+}
+
+function runCommands(dir, commands) {
   const r = common.run(process.execPath, [path.join(__dirname, 'test-queue.cjs'), '--batch', '--', ...commands], { cwd: dir });
   if (r.stderr.trim()) console.error(r.stderr.trimEnd());
   return r.status === 0;
@@ -214,6 +222,15 @@ function reviewGate(dir, cfg, n) {
   const g = review.gateReviewOk(text, { headIsDescendant: desc, filesSinceReview: since, baseMovedFiles: moved });
   const codeChanged = since.some((file) => !review.normPath(file).startsWith('reviews/'));
   return Object.assign(g, { verdict: rv.verdict, stale: !desc || codeChanged });
+}
+
+// The stop message for a blocked review. The owner's question, when the reviewer wrote one, comes first.
+function blockedMessage(dir, n, reason) {
+  let question = '';
+  try { question = ownerQuestion(fs.readFileSync(path.join(dir, 'reviews', 'REVIEW-PR' + n + '.md'), 'utf8')); } catch (_) { /* no file */ }
+  return question
+    ? 'OWNER-QUESTION: ' + question + ' (answer it, then change the code or run delivery again; see reviews/REVIEW-PR' + n + '.md)'
+    : 'review blocked this change (see reviews/REVIEW-PR' + n + '.md): ' + reason;
 }
 
 function acquireMergeLock(cfg, forge, maxWaitMs) {
@@ -269,17 +286,17 @@ async function deliver(argv, readConfig = loadConfig) {
   let separated;
   try {
     const parsed = common.parseFlags(argv, { dir: 'string', body: 'string', title: 'string', 'max-wait': 'string',
-      separated: 'string', squash: 'bool', 'wait-for-checks': 'bool', 'author-email': 'string' });
+      separated: 'string', proof: 'string', squash: 'bool', 'wait-for-checks': 'bool', 'author-email': 'string' });
     if (parsed.rest.length) throw new Error('unknown delivery arguments');
     flags = parsed.flags;
     separated = parseSeparation(flags.separated);
   } catch (e) { throw new Stop(2, e.message); }
-  if (!flags.dir || !flags.body) throw new Stop(2, 'usage: deliver.cjs --dir <worktree> --body <file|-> [--title "..."] [--max-wait <s>] [--separated "<what left the change>"] [--squash] [--wait-for-checks] [--author-email <email>]');
+  if (!flags.dir) throw new Stop(2, 'usage: deliver.cjs --dir <worktree> [--body <file|->] [--title "..."] [--max-wait <s>] [--separated "<what left the change>"] [--proof "<what was checked, where>"] [--squash] [--wait-for-checks] [--author-email <email>]');
   const dir = path.resolve(flags.dir);
   let body;
   let cfg;
   try {
-    body = fs.readFileSync(flags.body === '-' ? 0 : path.resolve(flags.body), 'utf8');
+    body = !flags.body || flags.body === 'auto' ? null : fs.readFileSync(flags.body === '-' ? 0 : path.resolve(flags.body), 'utf8');
     cfg = readConfig(repoRoot(dir));
   } catch (e) { throw new Stop(2, e.message); }
   const record = { event: 'delivery', repo: cfg.repo, stagesMs: {} };
@@ -352,6 +369,22 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
     return 0;
   }
 
+  // 1b. a submodule pointer follows a merged pull request that the delivery text cites
+  const prTitle = flags.title || common.gitOut(dir, ['log', '-1', '--format=%s']);
+  if ((cfg.submodules || []).length) {
+    const messages = common.gitOut(dir, ['log', '--format=%B', '--no-merges', 'origin/' + base + '..HEAD']);
+    const moved = time('pointer', () => bumpPointers(dir, cfg, [prTitle, body || '', messages].join(String.fromCharCode(10))));
+    for (const m of moved) say((m.bumped ? 'pointer ' : 'no pointer change ') + m.folder + ' for ' + m.repo + '#' + m.number + (m.note ? ': ' + m.note : ''));
+    if (moved.some((m) => m.bumped)) files = changedFiles(dir, 'origin/' + base, 'HEAD');
+    record.pointers = moved.filter((m) => m.bumped).map((m) => m.folder);
+  }
+
+  // 1c. the defect-log entry of a fix, written by the delivery (when configured)
+  try {
+    const logged = time('defectLog', () => defectLog.recordFix(dir, cfg, prTitle, files, flags.proof));
+    if (logged) { say('defect log ' + logged.id + (logged.promoted ? ' is FIXED, with proof' : logged.created ? ' written, AWAITING-PROOF' : ' already written')); record.defect = logged.id; }
+  } catch (e) { throw new Stop(2, e.message); }
+
   // 2. quick check, tests, push
   if (cfg.quickCheckCommand) {
     const q = time('quickCheck', () => common.run(cfg.quickCheckCommand, [], { cwd: dir, shell: true }));
@@ -369,13 +402,31 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
     return after;
   };
   let tested = null;
-  if (cfg.testCommand) tested = testHead('tests are red');
-  else say('no testCommand configured: skipping the suite');
+  let focusedOnly = false;
+  if (cfg.testCommand) {
+    const focus = focusedTests.decide(cfg, files, (f) => fs.existsSync(path.join(dir, f)));
+    record.focused = focus.focused;
+    if (focus.focused) {
+      // Light tests now; the whole suite runs once on the final head, below, before anything merges.
+      say('focused tests for ' + focus.files.length + ' changed file(s); the whole suite runs once before the merge');
+      if (!time('focusedTests', () => runCommands(dir, [focusedTests.buildCommand(cfg, focus)]))) throw new Stop(6, 'focused tests are red');
+      focusedOnly = true;
+    } else {
+      if (cfg.focusedTests) say('whole suite: ' + focus.reason);
+      tested = testHead('tests are red');
+    }
+  } else say('no testCommand configured: skipping the suite');
   let baseline = tested || snapshot();
   time('push', () => pushBranch(dir, branch));
 
   // 3. pull request
-  const title = flags.title || common.gitOut(dir, ['log', '-1', '--format=%s']);
+  const title = prTitle;
+  if (body === null) {
+    const built = time('body', () => buildBody(dir, cfg, { title }));
+    body = built.text;
+    record.bodyEngine = built.engine;
+    say('PR text written from the diff' + (built.engine ? ' (why and left-out by ' + built.engine + ')' : ''));
+  }
   const { number: n, alreadyMerged } = time('pullRequest', () => {
     // Serialize GitLab's lookup/create with merges so a retry cannot recreate a just-merged MR.
     const lock = isGitLab ? acquireMergeLock(cfg, forge, maxWaitMs) : null;
@@ -398,10 +449,10 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
     };
     const history = readHistory();
     let g = reviewGate(dir, cfg, n);
-    if (!g.ok && history.blocks >= BLOCK_LIMIT && !separated) throw new Stop(3, SEPARATION_REQUIRED);
+    if (!g.ok && separationRequired(history, cfg.review, separated)) throw new Stop(3, separationMessage(blockCeiling(cfg.review)));
     if (!g.ok && g.verdict === 'BLOCK' && !g.stale) {
-      // a BLOCK on this very code: do not ask again, the author must change something
-      throw new Stop(3, 'review blocked this change (see reviews/REVIEW-PR' + n + '.md): ' + g.reason);
+      // a BLOCK on this very code: do not ask again. With one-pass review it carries the owner's question.
+      throw new Stop(3, blockedMessage(dir, n, g.reason));
     }
     if (!g.ok) {
       say('review required: asking another model');
@@ -417,8 +468,15 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
       readHistory();
       if (r.status !== 0) throw new Stop(3, 'review did not finish (exit ' + r.status + '): ' + common.tail(r.stderr, 8));
       g = reviewGate(dir, cfg, n);
-      if (!g.ok) throw new Stop(3, 'review blocked this change: ' + g.reason);
+      if (!g.ok) throw new Stop(3, blockedMessage(dir, n, g.reason));
     }
+  }
+
+  // 4b. the whole suite once, on the final head (the review may have added commits), before the merge
+  if (focusedOnly) {
+    tested = testHead('tests are red on the final head');
+    baseline = tested;
+    time('push', () => pushBranch(dir, branch));
   }
 
   // 5. merge lock, then re-check everything that may have changed meanwhile
