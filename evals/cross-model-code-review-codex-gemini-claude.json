@@ -1,6 +1,8 @@
 {
   "skill": "cross-model-code-review-codex-gemini-claude",
   "should_trigger": [
+    { "prompt": "The reviewer blocked PR #42 four times in a row and I want it to stop blocking: have it fix what it can and only stop when it needs a decision from me.", "reason": "Exercises the one-pass review with no BLOCK ceiling." },
+    { "prompt": "The reviewer wrote BLOCK but no question for the owner. What should the runner do with that verdict?", "reason": "Exercises the OWNER-QUESTION rule and the pass to the next engine." },
     { "prompt": "Give PR #42 its first independent review. Check duplicate effects, crashes before and after saves or sends, concurrency, tenant boundaries, and optional scheduled behavior. List every finding with its ID, severity, and proof.", "reason": "Exercises the exhaustive first-round review and complete evidence-backed report." },
     { "prompt": "Run the second review of PR #42. Reconcile each existing finding against the fix diff. Report a newly noticed low-severity issue outside the diff without blocking on it.", "reason": "Exercises prior finding statuses, the last-reviewed-head diff, and P2-NEW." },
     { "prompt": "PR #42 already has two BLOCK reports. Move the optional job to its own PR before asking for another review and tell the reviewer what moved.", "reason": "Exercises the review ceiling and the required separation description." },
