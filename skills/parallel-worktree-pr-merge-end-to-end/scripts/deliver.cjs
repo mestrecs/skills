@@ -19,6 +19,8 @@ const defectLog = require('./defect-log.cjs');
 const { blockCeiling, separationMessage, separationRequired, ownerQuestion, parseSeparation, reviewHistory } = require('./review-round.cjs');
 
 const DOC_RE = /\.(md|mdx|rst|txt)$/i;
+// How many times the merge step syncs with a base that moved during the suite before leaving it to the gate.
+const MAX_SYNC_ROUNDS = 3;
 
 // ---------- pure decisions ----------
 
@@ -185,7 +187,8 @@ function runCommands(dir, commands) {
 
 function pushBranch(dir, branch) {
   const p = common.git(dir, ['push', '-u', 'origin', branch]);
-  if (p.status !== 0) throw new Stop(4, 'push refused: ' + common.tail(p.stderr, 15));
+  // A pre-push hook often writes its reason to stdout: show both, or the refusal arrives without a cause.
+  if (p.status !== 0) throw new Stop(4, 'push refused: ' + common.tail((p.stdout || '') + '\n' + (p.stderr || ''), 40));
 }
 
 function ensurePr(forge, branch, title, body, previousHead) {
@@ -364,7 +367,7 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
   // docs only, straight to base when the owner allows it
   if (cfg.docsDirectToBase && !depFiles.length && isDocsOnly(files) && !flags.squash && !flags['wait-for-checks'] && !flags['author-email']) {
     const p = time('push', () => common.git(dir, ['push', 'origin', 'HEAD:refs/heads/' + base]));
-    if (p.status !== 0) throw new Stop(4, 'direct push to ' + base + ' refused: ' + common.tail(p.stderr, 10));
+    if (p.status !== 0) throw new Stop(4, 'direct push to ' + base + ' refused: ' + common.tail((p.stdout || '') + '\n' + (p.stderr || ''), 40));
     say('docs only: pushed straight to ' + base);
     return 0;
   }
@@ -483,18 +486,27 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
   const lockFile = time('mergeQueue', () => acquireMergeLock(cfg, forge, maxWaitMs));
   let merged = null;
   try {
-    if (!time('sync', () => syncWithBase(dir, base))) throw new Stop(5, 'conflict with ' + base + ' while waiting for the merge lock');
     const needsRetest = (from, to) => needRetest({
       testedHead: from.head, testedBase: from.base, head: to.head, baseNow: to.base,
       filesSinceTested: changedFiles(dir, from.head, to.head),
     });
-    if (needsRetest(baseline, snapshot())) {
-      if (tested) {
-        say('base or code moved since the tests: running the suite again');
-        tested = testHead('tests are red after syncing');
+    // The base can move while the suite runs (busy repositories land commits every few minutes): sync and test
+    // again instead of stopping at the gate with "does not contain the latest base". Bounded, so a base that never
+    // stops moving still ends at the gate.
+    for (let round = 1; ; round++) {
+      if (!time('sync', () => syncWithBase(dir, base))) throw new Stop(5, 'conflict with ' + base + ' while waiting for the merge lock');
+      if (needsRetest(baseline, snapshot())) {
+        if (tested) {
+          say('base or code moved since the tests: running the suite again');
+          tested = testHead('tests are red after syncing');
+        }
+        baseline = tested || snapshot();
+        time('push', () => pushBranch(dir, branch));
       }
-      baseline = tested || snapshot();
-      time('push', () => pushBranch(dir, branch));
+      if (round >= MAX_SYNC_ROUNDS) break;
+      const f = common.git(dir, ['fetch', 'origin', base]);
+      if (f.status !== 0 || isAncestor(dir, 'origin/' + base, 'HEAD')) break;
+      say('base moved while the suite ran: syncing again (round ' + (round + 1) + ' of ' + MAX_SYNC_ROUNDS + ')');
     }
     const current = snapshot();
     const { head } = current;
