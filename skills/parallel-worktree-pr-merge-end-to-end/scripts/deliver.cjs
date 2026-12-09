@@ -15,6 +15,7 @@ const review = require('./review.cjs');
 const { buildBody } = require('./pr-body.cjs');
 const focusedTests = require('./focused-tests.cjs');
 const { bumpPointers } = require('./submodule-pointer.cjs');
+const { fillWorktree, alignSubmodules } = require('./worktree.cjs');
 const defectLog = require('./defect-log.cjs');
 const { blockCeiling, separationMessage, separationRequired, ownerQuestion, parseSeparation, reviewHistory } = require('./review-round.cjs');
 
@@ -335,6 +336,8 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
   const base = cfg.baseBranch;
   const branch = common.gitOut(dir, ['rev-parse', '--abbrev-ref', 'HEAD']);
   if (branch === 'HEAD' || branch === base) throw new Stop(2, 'run this from a task branch, not from ' + branch);
+  // a submodule left behind by an earlier run (the base moved its pointer) is not uncommitted work
+  for (const note of alignSubmodules(dir)) say(note);
   const dirty = dirtyFiles(common.git(dir, ['status', '--porcelain']).stdout, cfg.linkDependencies);
   if (dirty.length) throw new Stop(2, 'uncommitted changes (commit the files you touched, by name): ' + dirty.slice(0, 5).join(', '));
   const isGitLab = cfg.forge === 'gitlab';
@@ -389,6 +392,10 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
     if (moved.some((m) => m.bumped)) files = changedFiles(dir, 'origin/' + base, 'HEAD');
     record.pointers = moved.filter((m) => m.bumped).map((m) => m.folder);
   }
+
+  // 1b'. a worktree made without worktree.cjs, or one the sync or the pointer left stale: submodules at the
+  // recorded commit and the shared dependency folders linked, so the tests do not fail for a missing folder
+  for (const note of time('fill', () => fillWorktree(dir, mainRoot(dir), cfg, { skipDependencies: depFiles.length > 0 }))) say(note);
 
   // 1c. the defect-log entry of a fix, written by the delivery (when configured)
   try {
@@ -503,6 +510,7 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
     // stops moving still ends at the gate.
     for (let round = 1; ; round++) {
       if (!time('sync', () => syncWithBase(dir, base))) throw new Stop(5, 'conflict with ' + base + ' while waiting for the merge lock');
+      for (const note of alignSubmodules(dir)) say(note);
       if (needsRetest(baseline, snapshot())) {
         if (tested) {
           say('base or code moved since the tests: running the suite again');
