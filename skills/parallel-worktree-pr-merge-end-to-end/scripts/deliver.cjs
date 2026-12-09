@@ -473,13 +473,19 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
       throw new Stop(3, blockedMessage(dir, n, g.reason));
     }
     if (!g.ok) {
-      say('review required: asking another model');
+      if (!cfg.review.command) say('review required: asking another model');
       const args = [path.join(__dirname, 'review.cjs'), '--pr', String(n), '--dir', dir];
       if (separated) args.push('--separated', separated);
-      const r = time('review', () => common.run(process.execPath, args, { cwd: dir }));
+      // a project review command replaces the engines (it writes the same review file); otherwise review.cjs
+      const projectReview = cfg.review.command;
+      if (projectReview) say('review required: running the project review command');
+      const r = time('review', () => (projectReview
+        ? common.run(projectReview, [], { cwd: dir, shell: true, env: Object.assign({}, process.env, deliverEnv(cfg, { pr: n, branch, head: sha(dir, 'HEAD') })) })
+        : common.run(process.execPath, args, { cwd: dir })));
+      if (projectReview && r.status === 0) common.git(dir, ['pull', '--ff-only', 'origin', branch]);
       const engines = [...r.stderr.matchAll(/^\[review\] running (claude|codex|gemini)$/gm)];
       if (engines.length) record.reviewerEngine = engines[engines.length - 1][1];
-      if (r.status === 0) {
+      if (r.status === 0 && !projectReview) {
         const summary = JSON.parse(r.stdout);
         record.reviewerFixCommitMs = summary.fixCommitMs;
       }

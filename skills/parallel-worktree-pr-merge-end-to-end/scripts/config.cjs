@@ -47,6 +47,9 @@ const DEFAULTS = {
     // One-pass review: the reviewer fixes and approves; BLOCK only with an OWNER-QUESTION line. 0 = no BLOCK ceiling.
     singlePass: true,
     blockCeiling: 0,
+    // A project review command used in place of the engines: run in the worktree with DELIVER_* variables; it must leave
+    // reviews/REVIEW-PR<n>.md (VERDICT / REVIEWED-HEAD) committed and pushed on the branch, as review.cjs does.
+    command: null,
   },
   helpers: { engines: ['claude'], claude: { search: 'haiku', judgment: 'sonnet', thirdTry: 'opus' } },
   deploy: {
@@ -134,6 +137,7 @@ function validateConfig(cfg) {
     const m = r[n] && r[n].model;
     if (m !== undefined && m !== null && !/^[\w.:\/<>-]+$/.test(m)) e.push('review.' + n + '.model has unsafe characters');
   }
+  if (r.command !== null && r.command !== undefined && (typeof r.command !== 'string' || !r.command.trim())) e.push('review.command must be null or a command string');
   if (r.singlePass !== undefined && typeof r.singlePass !== "boolean") e.push("review.singlePass must be true or false");
   if (r.blockCeiling !== undefined && (!Number.isInteger(r.blockCeiling) || r.blockCeiling < 0)) e.push("review.blockCeiling must be a non-negative integer (0 = no ceiling)");
   const d = cfg.deploy || {};

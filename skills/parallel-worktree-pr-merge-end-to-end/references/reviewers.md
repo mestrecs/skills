@@ -35,6 +35,15 @@ A reviewer reads a PR that someone else wrote, hunts for defects, may commit fix
 - Same caps and shared-account behavior as Codex.
 - Since 18 June 2026 Google serves Gemini CLI to API-key and enterprise users; accounts that signed in with a consumer Google login moved to the Antigravity CLI. If `detect.cjs` reports Gemini installed but not logged in, ask the person how they authenticate rather than guessing, and drop `gemini` from `review.engines` if they cannot use it.
 
+## A project's own review step
+
+A project that already has its own reviewer (its own instructions, its own report) sets `review.command` in
+`.parallel-pr.json`. Delivery then runs that command in the worktree instead of asking an engine, with `DELIVER_PR`,
+`DELIVER_BRANCH`, `DELIVER_BASE`, `DELIVER_HEAD` and `DELIVER_REPO` set. The command must leave
+`reviews/REVIEW-PR<n>.md` committed and pushed on the branch, in the same format (line 1 `VERDICT: APPROVE|BLOCK`,
+line 2 `REVIEWED-HEAD: <sha>`); delivery pulls the branch and reads it with the same gate. A non-zero exit stops the
+delivery with exit 3, like an engine that did not finish.
+
 ## Picking an order
 
 Put first the engine least likely to share blind spots with your main author. Keep Claude last as the always-available fallback, unless Claude is also the author; then prefer Codex or Gemini, and use a fresh Claude session only when nothing else is reachable.
