@@ -314,7 +314,7 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
     } finally {
       common.releaseLock(slot);
     }
-    common.appendLog(logFile, { event: 'review', engine: pick.engine, pr: f.pr, exit: res.status, waitedMs: Date.now() - started });
+    common.appendLog(logFile, { event: 'review', repo: cfg.repo, engine: pick.engine, pr: f.pr, head, exit: res.status, waitedMs: Date.now() - started });
     const verdict = res.status === 0 ? parseVerdict(res.stdout) : null;
     if (!verdict) {
       console.error('[review] ' + pick.engine + ' gave no usable verdict (exit ' + res.status + '); trying the next engine');

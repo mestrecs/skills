@@ -35,6 +35,13 @@ test('e2e: with a ceiling configured, changed code gets a follow-up, two BLOCKs 
   assert.match(fs.readFileSync(w.env.FAKE_ENGINE_PROMPT, 'utf8'), /moved the optional part to its own PR/);
   const events = fs.readFileSync(path.join(w.home, 'queue.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   const last = events.filter((e) => e.event === 'delivery').at(-1);
+  // Each review run names the repository and the full head it read, so a merge gate can tell PRs of two repos apart.
+  const runs = events.filter((e) => e.event === 'review');
+  assert.ok(runs.length >= 3);
+  for (const r of runs) {
+    assert.equal(r.repo, last.repo);
+    assert.match(r.head, /^[0-9a-f]{40}$/);
+  }
   assert.equal(last.blocks, 2);
   assert.equal(last.reviewedHeads, 3);
   assert.equal(last.reviewerEngine, 'claude');
