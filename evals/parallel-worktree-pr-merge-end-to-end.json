@@ -1,6 +1,10 @@
 {
   "skill": "parallel-worktree-pr-merge-end-to-end",
   "should_trigger": [
+    { "prompt": "Deliver this branch without writing the PR description: let the delivery write it from the diff and only ask a model for the why and what was left out.", "reason": "Exercises the PR text written by the delivery." },
+    { "prompt": "Only run the tests linked to the files I changed before pushing, then run the whole suite once before the merge.", "reason": "Exercises focused tests and the whole suite once on the final head." },
+    { "prompt": "Require review only when a change touches payments, migrations, authentication or customer isolation, and skip it for everything else.", "reason": "Exercises review paths as the only trigger for review." },
+    { "prompt": "When my PR cites a merged pull request of the api submodule, move the submodule pointer for me and keep a defect log entry for fixes until someone gives the proof.", "reason": "Exercises the submodule pointer and the defect log." },
     { "prompt": "Deliver this PR again after two reviewers blocked the optional scheduler. Can delivery stop until I separate it and rerun with a description?", "reason": "Exercises the two-BLOCK delivery ceiling and separation handoff." },
     { "prompt": "My delivery has separate unit and integration commands. Run both even when the first fails and show every failing part with the full log.", "reason": "Exercises one queued suite with aggregate failures and a full log." },
     { "prompt": "Show me the last delivery's test, push, review, and merge times along with its engine, reviewer fix commit time, blocks, and reviewed heads.", "reason": "Exercises stage timings and review metadata in the delivery record." },

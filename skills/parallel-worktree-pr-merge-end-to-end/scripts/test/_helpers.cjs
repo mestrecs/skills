@@ -40,6 +40,8 @@ if (process.env.FAKE_ENGINE_FIX) {
   fs.writeFileSync('reviewer-fix.txt', 'fixed\\n');
   cp.execFileSync('git', ['add', 'reviewer-fix.txt']); cp.execFileSync('git', ['commit', '-m', 'fix by reviewer', '--', 'reviewer-fix.txt']);
 }
+if (process.env.FAKE_ENGINE_WHY) { console.log('WHY: ' + process.env.FAKE_ENGINE_WHY); console.log('LEFT-OUT: nothing noted'); process.exit(0); }
+if (process.env.FAKE_ENGINE_QUESTION) console.log('OWNER-QUESTION: ' + process.env.FAKE_ENGINE_QUESTION);
 if (v === 'NONE') { console.log('I have thoughts but no verdict'); process.exit(0); }
 console.log('Looked at the diff.\\nVERDICT: ' + v);
 `;

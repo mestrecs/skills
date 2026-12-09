@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.5.0
+
+Review and delivery with less waiting and less paperwork. Every new behaviour is configurable; the review defaults change, so set `review.singlePass: false` and `review.blockCeiling: 2` to keep the old two-BLOCK rounds.
+
+- **One-pass review.** The reviewer fixes what it finds (within the fix budget), runs the test of each fix and approves. It blocks only for a decision that belongs to the project owner, and the report must carry an `OWNER-QUESTION:` line. A BLOCK without it is discarded together with the reviewer edits and the next engine reviews, with no waiting. A delivery stopped by a BLOCK prints the question. A change that already has a report is reviewed again on the diff since the reviewed head only. There is no ceiling on BLOCKs unless `review.blockCeiling` is set. New settings: `review.singlePass` (default `true`) and `review.blockCeiling` (default `0`). Applies to `cross-model-code-review-codex-gemini-claude` and to the review inside `parallel-worktree-pr-merge-end-to-end`.
+- **Delivery without paperwork.** `deliver.cjs --body` is optional. Without it the delivery writes the PR text: the mechanical part from git (commits, files, functions and tests touched, whether a review path was touched, cited pull requests) and the `Why` and `Left out` lines from one short text-only engine call that passes to the next engine at once when one fails, with the diff redacted first. `node scripts/pr-body.cjs --dir <worktree>` prints it. Review is required only for the paths in `review.criticalPaths`, and the PR text names them.
+- **Light tests.** With `focusedTests.command`, a push in the middle of the task runs only the tests linked to the changed files, and the whole suite runs once on the final head, after review and before the merge lock. Any doubt runs the whole suite: a changed file with no linked test, a manifest, lockfile, CI, hook or test-config change, a deleted file, an unsafe file name, only documents changed. `--no-verify` stays denied.
+- **Submodule pointer.** With `submodules`, a delivery whose title, body or commits cite a merged `owner/repo#n` moves the pointer to the merge commit (GitHub only).
+- **Defect log.** With `defectLogAuto: true`, a `fix:` delivery writes an `AWAITING-PROOF` entry in `defectLog`; `deliver.cjs --proof` or `node scripts/defect-log.cjs promote <DEF-n> --proof "..."` marks it `FIXED`. Off by default.
+
 ## v0.4.2
 
 - A task worktree that changes dependencies no longer writes into the shared dependency folder. `worktree.cjs own-deps` drops the linked `linkDependencies` folders in the current worktree so the next install creates a private copy there. The git guard has a new `sharedDependencies` rule (on by default) that denies package installs in a task worktree while the link is still in place. Delivery refuses a branch that changes a lockfile, `.npmrc` or a dependency field of `package.json` while the link is still in place, so its tests run on the packages the branch declares, and reminds you to install in the main checkout after the merge.

@@ -90,7 +90,13 @@ If review is required for critical paths, also ask for the glob list (migrations
 | `guard.rules` | `basePush`, `noVerify`, `manualPrMerge`, `mainCheckout` and `sharedDependencies`. All default to `true`. Set any one to `false` to disable it. See [Git guard](guard.md). |
 | `parallel.suiteSlots` | Suites at once on this machine. `stuckSuiteMinutes`: a slot older than this is stale. `minFreeMemoryGB`: do not start below this. |
 | `review.requiredFor` | `always`, `critical` or `never`. |
-| `review.criticalPaths` | Globs that trigger review. |
+| `review.criticalPaths` | Globs that trigger review. Put the paths where a mistake costs money or trust: payments, migrations, authentication, customer isolation. |
+| `review.singlePass` | Default `true`: the reviewer fixes and approves, and a BLOCK needs an `OWNER-QUESTION:` line. `false` restores the old rounds. |
+| `review.blockCeiling` | Default `0` (no ceiling). A positive number stops after that many blocked heads until `--separated` is given. |
+| `focusedTests` | Null (off), or `{ command, testPatterns, fullSuiteFor }`. `command` holds `{tests}` or `{files}`. |
+| `submodules` | `[{ path, repo }]`: delivery moves the pointer when the delivery text cites a merged `repo#n`. |
+| `prBody.useEngine` | Default `true`: one short engine call writes the Why and Left out lines of the PR text. |
+| `defectLogAuto` | Default `false`: delivery writes the defect-log entry of a `fix:` change, AWAITING-PROOF until a proof is given. |
 | `review.engines` | Order; the next is used when the previous is unavailable or at quota. |
 | `review.claude / codex / gemini` | Model and effort; quota caps and `sharedAccount` for Codex and Gemini only. |
 | `review.maxParallel` | Reviews at once. |

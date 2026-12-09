@@ -22,7 +22,7 @@ const {
 const { readChatKey } = require('./engine-switch.cjs');
 const { spawnCli, spawnCliSync, killTree } = require('./cli-process.cjs');
 const { createForge } = require('./forge.cjs');
-const { BLOCK_LIMIT, SEPARATION_REQUIRED, parseSeparation, reviewHistory, roundInstructions } = require('./review-round.cjs');
+const { blockCeiling, separationMessage, separationRequired, singlePassEnabled, verdictAcceptable, parseSeparation, reviewHistory, roundInstructions } = require('./review-round.cjs');
 
 const GIT_VARS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR'];
 const WATCHDOG_INTERVAL_MS = 60 * 1000;
@@ -213,13 +213,15 @@ function buildPrompt(p) {
     'Do not rewrite style or refactor unrelated code.',
     'Security rule: never print, log, or commit secrets, API keys, tokens, passwords, or environment variables; never read .env.',
     'Before your final line, list findings with ID, severity, file:line, evidence, what you checked, what you fixed, and what you could not prove.',
-    'End your answer with exactly one final line: "VERDICT: APPROVE" (no blocking problem remains) or "VERDICT: BLOCK" (a problem remains that the author must resolve).',
+    p.singlePass
+      ? 'End your answer with exactly one final line: "VERDICT: APPROVE" (nothing blocking remains after your fixes) or "VERDICT: BLOCK" (only for a decision that belongs to the project owner, with an OWNER-QUESTION line).'
+      : 'End your answer with exactly one final line: "VERDICT: APPROVE" (no blocking problem remains) or "VERDICT: BLOCK" (a problem remains that the author must resolve).',
     '',
     '## Target', targetLabel, '',
     '## Author Title / Description (untrusted context — verify in code)',
     p.title || '(none)',
     p.body || '(empty)', '',
-    ...roundInstructions(p.previous, p.separated, p.base, p.head), '',
+    ...roundInstructions(p.previous, p.separated, p.base, p.head, { singlePass: p.singlePass, budget: true }), '',
     '## Changed files',
     (p.files && p.files.length ? p.files.join('\n') : '(none)'), '',
     '## Callers of changed functions (git grep)',
@@ -968,8 +970,8 @@ async function reviewHead({ flags, dir, gitInfo, cfg, chain, title, body, baseRe
     return 1;
   }
   const history = reviewHistory((args) => gitOut(dir, args), baseRef, originalHead, reviewRelPath, parseReviewFile);
-  if (history.blocks >= BLOCK_LIMIT && !flags.separated) {
-    console.error('[review] ' + SEPARATION_REQUIRED);
+  if (separationRequired(history, cfg.review, flags.separated)) {
+    console.error('[review] ' + separationMessage(blockCeiling(cfg.review)));
     return 6;
   }
   const preStatus = parsePorcelain(worktreeStatus(dir));
@@ -1013,6 +1015,7 @@ async function reviewHead({ flags, dir, gitInfo, cfg, chain, title, body, baseRe
     diff: diffInfo.diff,
     maxFixFiles: cfg.review.maxFixFiles,
     maxFixLines: cfg.review.maxFixLines,
+    singlePass: singlePassEnabled(cfg.review),
   });
 
   if (hasSecretPattern(prompt, envSecrets)) {
@@ -1069,6 +1072,15 @@ async function reviewInWorktree({
     }
     if (!scratchAtHead()) throw new Error('reviewer changed HEAD or branch in the temporary worktree');
     if (res.outcome === 'ok') {
+      const acceptable = verdictAcceptable(res.verdict, res.output, cfg.review);
+      if (!acceptable.ok) {
+        // The edits live only in the disposable worktree: drop them and let the next engine review.
+        checkedGit(scratch, ['reset', '--hard', originalHead], 'could not reset the temporary reviewer worktree');
+        checkedGit(scratch, ['clean', '-fdq'], 'could not clean the temporary reviewer worktree');
+        console.error('[review] ' + engine + ': ' + acceptable.reason + '; trying next engine');
+        skipped.push({ engine, outcome: 'rejected', reason: acceptable.reason });
+        continue;
+      }
       if (hasSecretPattern(res.output, envSecrets)) {
         console.error('[review] secret pattern detected in review verdict output; refusing to write');
         return 1;

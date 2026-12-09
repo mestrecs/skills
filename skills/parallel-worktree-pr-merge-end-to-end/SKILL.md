@@ -31,8 +31,10 @@ Use it when two or more chats (or a chat and a human) may touch the same repo at
 | List or remove worktrees | `node scripts/worktree.cjs list` / `remove <slug> [--delete-branch]` | 0, 2 |
 | Give a task worktree its own dependency folders | `node scripts/worktree.cjs own-deps` (run inside the worktree, then install) | 0, 2 in the main checkout |
 | Run any heavy command through the queue | `node scripts/test-queue.cjs [--timeout <s>] -- <command...>` | the command's own, 124 gave up waiting |
-| Ask another model to review a PR | `node scripts/review.cjs --pr <n> [--dir <wt>] [--engine <name>] [--max-wait <s>] [--separated "..."]` | 0 written, 2 usage, 3 no engine or usable verdict, 6 separation required |
-| Deliver the task | `node scripts/deliver.cjs --dir <wt> --body <file> [--title "..."] [--max-wait <s>] [--separated "..."]` | see the table below |
+| Ask another model to review a PR | `node scripts/review.cjs --pr <n> [--dir <wt>] [--engine <name>] [--max-wait <s>] [--separated "..."]` | 0 written, 2 usage, 3 no engine or usable verdict, 6 separation required (only with `review.blockCeiling` set) |
+| Deliver the task | `node scripts/deliver.cjs --dir <wt> [--body <file>] [--title "..."] [--max-wait <s>] [--proof "..."]` | see the table below |
+| Print the PR text the delivery would write | `node scripts/pr-body.cjs --dir <wt> [--no-engine]` | 0, 2 |
+| Mark a defect-log entry FIXED, with its proof | `node scripts/defect-log.cjs promote <DEF-n> --proof "..."` | 0, 2 |
 | Clear merged worktrees and branches | `node scripts/cleanup.cjs [--dry-run]` | 0 |
 
 For a whole-repo sweep across all branch names, use [`stale-worktree-branch-pr-cleanup`](../stale-worktree-branch-pr-cleanup/SKILL.md).
@@ -73,8 +75,8 @@ How to ask, per tool:
 
 1. `node scripts/worktree.cjs new <task-slug>` cuts branch `pr/<slug>` from the latest remote base into `worktreeDir`, links `linkDependencies`, and prints the path. Work only there. If the task adds, removes or upgrades a package, run `node scripts/worktree.cjs own-deps` in the worktree first and install there: the linked folder is shared by every worktree, and delivery refuses a branch that changes dependencies while the link is still in place.
 2. Do the work. Commit **only the files you touched, by name**.
-3. Write the PR body to a file: what the person asked (their words), a `Left out:` line, what changed, which test proves it.
-4. `node scripts/deliver.cjs --dir <worktree> --body <file>`. It merges the latest base into the branch, runs the quick check and queued tests, pushes, creates or updates the PR or MR, and runs required review. Under the merge lock it re-syncs, re-tests if the base moved or code changed, checks the gate and merges only the tested SHA. It then cleans up the worktree and checks deployment health.
+3. Leave the PR text to the delivery, or write it yourself (`--body <file>`): the person's words, a `Left out:` line, what changed, which test proves it. Without `--body` the delivery writes it from the diff (see "PR text, written by the delivery").
+4. `node scripts/deliver.cjs --dir <worktree>`. It merges the latest base into the branch, runs the quick check and the tests, pushes, creates or updates the PR or MR, and runs the review when the change touches a review path. Under the merge lock it re-syncs, re-tests if the base moved or code changed, checks the gate and merges only the tested SHA. It then cleans up the worktree and checks deployment health.
 5. Read the exit code and act:
 
 | Code | Meaning | What to do |
@@ -82,7 +84,7 @@ How to ask, per tool:
 | 0 | Done (or merged with `DEPLOY-DEFERRED` outside the restart window) | Report merged, live, checked. If deferred, run the deploy inside the window. |
 | 1 | Merged, but cleanup, deploy or health check failed | Do not revert blindly. Read `references/deploy.md`; fix forward or revert with a new PR. |
 | 2 | Usage or config error, dirty worktree, nothing to deliver | Read the message; commit the files you touched, fix the flag or config. |
-| 3 | Review missing or blocked | Read `reviews/REVIEW-PR<n>.md`, fix, and run again. After two BLOCKs, use the separation step below. |
+| 3 | Review missing or blocked | A BLOCK carries `OWNER-QUESTION: ...`: a decision for the project owner. Ask it, then change the code or run again. With `review.blockCeiling` set, a reached ceiling asks for `--separated`. |
 | 4 | Gate refused, push refused or forge CLI failed | Read the printed reason for the refusal. |
 | 5 | Merge conflict with base | Merge base in the worktree, resolve, commit, run again. |
 | 6 | Tests red | Find the cause. Never retry until green. |
@@ -92,7 +94,27 @@ When `docsDirectToBase` is true, `deliver.cjs` sends docs-only changes straight 
 
 Set `testCommand` to a command string or a list of commands. The queue runs all commands in one slot even if one fails, then lists failures together and prints the path to the full redacted log. The delivery record in `~/.parallel-pr/queue.jsonl` includes stage timings, reviewer engine and fix commit time when available, and counts of BLOCKs and distinct reviewed heads.
 
-After two BLOCKs, move the blocking part into a separate PR or put it behind a flag that defaults to off. Commit the separation and run delivery with `--separated "<what left the change>"`. The reviewer checks the separation in the follow-up diff.
+## Review in one pass
+
+The reviewer fixes what it finds, runs the test of each fix and approves. It blocks only for a decision that belongs to the project owner (a money or pricing rule done a new way, deleting real data, data crossing a customer boundary without a clear rule), and then the report must carry an `OWNER-QUESTION: <one plain sentence>` line. A BLOCK without that line is not a verdict: the edits are dropped and the next engine reviews, with no waiting. A change that already has a report is reviewed again on the diff since the reviewed head only, and there is no limit on BLOCKs. For the old behaviour use `review.singlePass: false`; `review.blockCeiling: 2` brings back the two-BLOCK stop and `--separated`.
+
+Review is required only when the diff touches `review.criticalPaths` (with `review.requiredFor: critical`). List the paths where a mistake costs money or trust: payments and billing, database migrations, authentication and permissions, and code that keeps one customer's data apart from another's.
+
+## PR text, written by the delivery
+
+Without `--body` (or with `--body auto`) the delivery writes the PR text. The mechanical part comes from git: commit subjects, files, functions touched, tests touched, whether a review path was touched, and cited pull requests of other repositories. The two lines that need judgment, `Why` and `Left out`, come from one short text-only engine call in review order (`prBody.useEngine`, on by default). An engine that fails passes the job to the next one at once; if none answers, the lines say so and delivery goes on. The diff is redacted before it is sent. A body you pass with `--body` is never changed.
+
+## Light tests, whole suite once
+
+Configure `focusedTests.command` (for example `node --test {tests}`, or `vitest related --run {files}`) and a push in the middle of the task runs only the tests linked to the changed files. `testPatterns` says where a file's tests live and `fullSuiteFor` lists the paths that always mean the whole suite (manifests, lockfiles, CI, hooks and test configuration are in the default list). Any doubt runs the whole suite: a changed file with no linked test, a deleted file, an unsafe file name, only documents changed. The whole suite then runs once on the final head, after review and before the merge lock, and the gate trusts only that run. Never `--no-verify`: the guard still denies it.
+
+## Defect log
+
+With `defectLogAuto: true`, delivering a change titled `fix: ...` writes an entry in `defectLog` with status `AWAITING-PROOF`. It becomes `FIXED` only with a proof: `deliver.cjs --proof "..."`, or later `node scripts/defect-log.cjs promote DEF-3 --proof "..."`. Off by default.
+
+## Submodule pointers
+
+List submodules in `submodules` (`[{ "path": "api", "repo": "owner/api" }]`). When the title, the body or a commit message cites `owner/api#12` (or `api#12`) and that pull request is merged and ahead of the pointer the branch holds, delivery moves the pointer to the merge commit, commits it and goes on. A pull request that is not merged yet leaves the pointer alone. GitHub only.
 
 Use `--body -` to read the PR or MR description from stdin. Use `--squash` to request a squash merge and `--wait-for-checks` to wait for GitHub checks or the GitLab MR head pipeline. `--author-email` and the `vps-actions` deploy mode are GitHub-only. [Forge setup](references/forges.md)
 

@@ -8,7 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const common = require('./common.cjs');
-const { BLOCK_LIMIT, SEPARATION_REQUIRED, parseSeparation, reviewHistory, roundInstructions } = require('./review-round.cjs');
+const { blockCeiling, separationMessage, separationRequired, singlePassEnabled, verdictAcceptable, ownerQuestion, parseSeparation, reviewHistory, roundInstructions } = require('./review-round.cjs');
 const { loadConfig, repoRoot } = require('./config.cjs');
 const { createForge } = require('./forge.cjs');
 
@@ -135,11 +135,13 @@ function buildPrompt(p) {
     'You are inside the PR branch checkout. You may read any file and run read-only commands.',
     'If you find a clear defect that you can fix safely, fix it and commit on this branch (small commit, only the files you changed, never use --no-verify). Do not push.',
     'Do not rewrite style or refactor beyond the defect.',
-    'End your answer with exactly one final line: "VERDICT: APPROVE" (no blocking problem remains) or "VERDICT: BLOCK" (a problem remains that the author must resolve). Explain each problem with file and line before that line.',
+    p.singlePass
+      ? 'End your answer with exactly one final line: "VERDICT: APPROVE" (nothing blocking remains after your fixes) or "VERDICT: BLOCK" (only for a decision that belongs to the project owner, with an OWNER-QUESTION line). Explain each problem with file and line before that line.'
+      : 'End your answer with exactly one final line: "VERDICT: APPROVE" (no blocking problem remains) or "VERDICT: BLOCK" (a problem remains that the author must resolve). Explain each problem with file and line before that line.',
     '',
     '## Title', p.title, '',
     '## Description', p.body || '(empty)', '',
-    ...roundInstructions(p.previous, p.separated, p.base, p.head), '',
+    ...roundInstructions(p.previous, p.separated, p.base, p.head, { singlePass: p.singlePass }), '',
     '## Callers of changed functions (git grep)', p.callers || '(none found)', '',
     '## Diff', diff,
   ].join('\n');
@@ -181,6 +183,24 @@ function findCallers(dir, diff) {
     if (r.status === 0) lines.push('### ' + sym, r.stdout.split(/\r?\n/).filter(Boolean).slice(0, 6).join('\n'));
   }
   return lines.join('\n');
+}
+
+function untrackedFiles(dir) {
+  const r = common.git(dir, ['ls-files', '--others', '--exclude-standard', '-z']);
+  return new Set(r.status === 0 ? r.stdout.split('\0').filter(Boolean) : []);
+}
+
+// Undo what a rejected reviewer did in the PR checkout: commits and tracked edits go back to `head`,
+// and only files it created (not there before) are removed. Ignored files are never touched.
+function discardReviewerEdits(dir, head, untrackedBefore) {
+  if (common.git(dir, ['reset', '--hard', head]).status !== 0) return false;
+  for (const file of untrackedFiles(dir)) {
+    if (untrackedBefore.has(file)) continue;
+    const target = path.resolve(dir, file);
+    if (!target.startsWith(path.resolve(dir) + path.sep)) return false;
+    fs.rmSync(target, { force: true, recursive: true });
+  }
+  return true;
 }
 
 function commitLeftovers(dir, ignore) {
@@ -247,8 +267,8 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
 
   const base = common.gitOut(dir, ['rev-parse', 'origin/' + cfg.baseBranch]);
   const history = reviewHistory((args) => common.gitOut(dir, args), base, head, rel, parseReviewFile);
-  if (history.blocks >= BLOCK_LIMIT && !separated) {
-    console.error('[review] ' + SEPARATION_REQUIRED);
+  if (separationRequired(history, rc, separated)) {
+    console.error('[review] ' + separationMessage(blockCeiling(rc)));
     return 6;
   }
   const range = history.previous ? history.previous.head + '..' + head : base + '...' + head;
@@ -258,7 +278,7 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
     return 2;
   }
   const prompt = buildPrompt({ number: f.pr, title: pr.title, body: pr.body, diff: diffR.stdout,
-    callers: findCallers(dir, diffR.stdout), base, head, previous: history.previous, separated });
+    callers: findCallers(dir, diffR.stdout), base, head, previous: history.previous, separated, singlePass: singlePassEnabled(rc) });
 
   const order = f.engine ? Object.assign({}, rc, { engines: [f.engine] }) : rc;
   const tried = [];
@@ -284,6 +304,8 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
       if (Date.now() - started > maxWaitMs) { console.error('[review] waited too long for a ' + pick.engine + ' slot'); return 3; }
       common.sleepSync(Number(process.env.PARALLEL_PR_POLL_MS) || 3000);
     }
+    const untrackedBefore = untrackedFiles(dir);
+    const dirtyBefore = common.git(dir, ['status', '--porcelain', '--untracked-files=no']).stdout.trim() !== '';
     let res;
     try {
       const cmd = engineCommand(pick.engine, rc[pick.engine]);
@@ -296,6 +318,18 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
     const verdict = res.status === 0 ? parseVerdict(res.stdout) : null;
     if (!verdict) {
       console.error('[review] ' + pick.engine + ' gave no usable verdict (exit ' + res.status + '); trying the next engine');
+      tried.push(pick.engine);
+      continue;
+    }
+
+    const acceptable = verdictAcceptable(verdict, res.stdout, rc);
+    if (!acceptable.ok) {
+      // One-pass review: a BLOCK without an owner question is not a verdict. Drop this engine's edits and ask the next one.
+      if (dirtyBefore || !discardReviewerEdits(dir, head, untrackedBefore)) {
+        console.error('[review] ' + pick.engine + ': ' + acceptable.reason + ', and its edits could not be discarded safely');
+        return 3;
+      }
+      console.error('[review] ' + pick.engine + ': ' + acceptable.reason + '; trying the next engine');
       tried.push(pick.engine);
       continue;
     }
