@@ -90,6 +90,53 @@ function linkDependency(src, dest) {
   fs.symlinkSync(src, dest, type);
 }
 
+// Submodules whose folder is empty or whose checkout is not the commit the branch records (the base or a
+// pointer bump moved it) are checked out at that commit. A worktree starts with empty submodule folders,
+// and hooks or tests that read them fail; a stale one fails the "uncommitted changes" checks.
+// The objects come from the main checkout's modules, so this does not clone anything again.
+// A submodule checkout is moved only when nothing in it would be lost: no local change, and its commit is
+// behind the recorded one or already on a remote branch. Otherwise it is left as it is, with a note.
+function alignSubmodules(dir) {
+  if (!fs.existsSync(path.join(dir, '.gitmodules'))) return [];
+  const st = git(dir, ['submodule', 'status', '--recursive']);
+  if (st.status !== 0) return ['could not read the submodules: ' + (st.stderr || '').trim().split(/\r?\n/).slice(-1)[0]];
+  const notes = [];
+  const move = [];
+  for (const line of st.stdout.split(/\r?\n/)) {
+    if (!/^[-+]/.test(line)) continue;
+    const folder = line.slice(1).trim().split(/\s+/)[1];
+    if (line[0] === '-') { move.push(folder); continue; }
+    const sub = path.join(dir, folder);
+    const recorded = git(dir, ['rev-parse', 'HEAD:' + folder]).stdout.trim();
+    const clean = git(sub, ['status', '--porcelain']).stdout.trim() === '';
+    const behind = recorded && git(sub, ['merge-base', '--is-ancestor', 'HEAD', recorded]).status === 0;
+    const pushed = git(sub, ['branch', '-r', '--contains', 'HEAD']).stdout.trim() !== '';
+    if (clean && (behind || pushed)) move.push(folder);
+    else notes.push(folder + ' is not at the recorded commit and has local work: left as it is');
+  }
+  if (!move.length) return notes;
+  const up = git(dir, ['submodule', 'update', '--init', '--recursive', '--'].concat(move));
+  if (up.status !== 0) return notes.concat('could not initialize submodules: ' + (up.stderr || '').trim().split(/\r?\n/).slice(-3).join(' '));
+  return notes.concat('submodules checked out at the recorded commit: ' + move.join(', '));
+}
+
+// Fills a worktree, also one made without this script (git worktree add, another tool): submodules as
+// above, then the shared dependency folders it lacks are linked from the main checkout. A branch that
+// changes its dependencies keeps its own folders (skipDependencies).
+function fillWorktree(dir, root, cfg, opts = {}) {
+  const notes = alignSubmodules(dir);
+  if (opts.skipDependencies) return notes;
+  for (const dep of cfg.linkDependencies || []) {
+    const src = path.join(root, dep);
+    const dest = path.join(dir, dep);
+    if (path.resolve(src) === path.resolve(dest)) continue;
+    if (!fs.existsSync(src)) { notes.push('skipped ' + dep + ' (not in the main checkout)'); continue; }
+    if (fs.lstatSync(dest, { throwIfNoEntry: false })) continue;
+    try { linkDependency(src, dest); notes.push('linked ' + dep + ' from the main checkout'); } catch (e) { notes.push('could not link ' + dep + ': ' + e.message); }
+  }
+  return notes;
+}
+
 function createWorktree(cwd, rawSlug) {
   const slug = slugify(rawSlug);
   if (!slug) throw Object.assign(new Error('task slug is empty after cleaning'), { exitCode: 2 });
@@ -107,20 +154,7 @@ function createWorktree(cwd, rawSlug) {
   fs.mkdirSync(path.dirname(dir), { recursive: true });
   const add = git(root, ['worktree', 'add', '--no-track', '-b', branch, dir, 'origin/' + base]);
   if (add.status !== 0) throw Object.assign(new Error('git worktree add failed: ' + add.stderr.trim()), { exitCode: 2 });
-  const notes = [];
-  // Submodules: a worktree starts with empty submodule folders, and hooks or tests that read them fail.
-  // The objects come from the main checkout's modules, so this does not clone anything again.
-  if (fs.existsSync(path.join(dir, '.gitmodules'))) {
-    const sub = git(dir, ['submodule', 'update', '--init', '--recursive']);
-    if (sub.status !== 0) notes.push('could not initialize submodules: ' + (sub.stderr || '').trim().split(/\r?\n/).slice(-3).join(' '));
-  }
-  for (const dep of cfg.linkDependencies) {
-    const src = path.join(root, dep);
-    const dest = path.join(dir, dep);
-    if (!fs.existsSync(src)) { notes.push('skipped ' + dep + ' (not in the main checkout)'); continue; }
-    if (fs.existsSync(dest)) { notes.push('skipped ' + dep + ' (already in the worktree)'); continue; }
-    try { linkDependency(src, dest); } catch (e) { notes.push('could not link ' + dep + ': ' + e.message); }
-  }
+  const notes = fillWorktree(dir, root, cfg);
   return { dir, branch, notes };
 }
 
@@ -202,6 +236,6 @@ function main(argv) {
   return 2;
 }
 
-module.exports = { slugify, parseWorktreeList, removeLink, removeDependencyLinks, removeAllLinks, createWorktree, ownDependencies, removeWorktree };
+module.exports = { slugify, parseWorktreeList, removeLink, removeDependencyLinks, removeAllLinks, alignSubmodules, fillWorktree, createWorktree, ownDependencies, removeWorktree };
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
