@@ -12,7 +12,7 @@ A change is not done until it is live and checked. `deliver.cjs` runs this after
 
 **`vps-ssh`** - `deploy.ssh` holds `host`, `user`, `path` and `update` (the command that pulls and restarts, such as a pull plus a service restart). Authentication uses the person's existing SSH key setup. Never ask for or store a password. Test the connection once during setup with a harmless read-only command.
 
-**`command`** - `deploy.command` runs from the repo root after the merge. Use it for explicit deploy scripts.
+**`command`** - `deploy.command` runs from the repo root after the merge. Use it for explicit deploy scripts and for the project's own after-merge steps. It receives `DELIVER_PR`, `DELIVER_MERGE_SHA` (the merge commit), `DELIVER_BRANCH`, `DELIVER_BASE` and `DELIVER_REPO`.
 
 ## Health check
 
@@ -29,3 +29,7 @@ A change is not done until it is live and checked. `deliver.cjs` runs this after
 - Do not revert blindly. Read the deploy log first.
 - Roll forward with a small fix PR, or roll back with a revert PR through the same loop.
 - Report honestly: merged yes, live no, and what you are doing about it.
+
+## Project check before the merge (`mergeGate`)
+
+`mergeGate` (a command string, off by default) runs in the worktree right before the merge, after the tests and the review passed. It receives `DELIVER_PR`, `DELIVER_BRANCH`, `DELIVER_BASE`, `DELIVER_HEAD` and `DELIVER_REPO`. A non-zero exit stops the delivery with exit 4 and shows the last lines of its output, so a rule only your project has (a PR text format, a sign-off file) is checked by the same single command instead of a manual step.

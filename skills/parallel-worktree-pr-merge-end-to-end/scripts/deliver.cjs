@@ -249,7 +249,15 @@ function acquireMergeLock(cfg, forge, maxWaitMs) {
   return file;
 }
 
-async function deploy(cfg, forge, mergedSha) {
+// The environment a project command (mergeGate, deploy.command) receives about this delivery.
+function deliverEnv(cfg, { pr, branch, head, mergeSha }) {
+  const env = { DELIVER_PR: String(pr || ''), DELIVER_BRANCH: branch || '', DELIVER_BASE: cfg.baseBranch || '', DELIVER_REPO: cfg.repo || '' };
+  if (head) env.DELIVER_HEAD = head;
+  if (mergeSha) env.DELIVER_MERGE_SHA = mergeSha;
+  return env;
+}
+
+async function deploy(cfg, forge, mergedSha, ctx = {}) {
   const d = cfg.deploy;
   if (d.mode === 'none') return;
   const needsWindow = d.mode === 'command' || d.mode === 'vps-ssh';
@@ -258,7 +266,7 @@ async function deploy(cfg, forge, mergedSha) {
     return;
   }
   if (d.mode === 'command') {
-    const r = common.run(d.command, [], { shell: true });
+    const r = common.run(d.command, [], { shell: true, cwd: ctx.root, env: deliverEnv(cfg, { pr: ctx.pr, branch: ctx.branch, mergeSha: mergedSha }) });
     if (r.status !== 0) throw new Error('deploy command failed: ' + common.tail(r.stderr || r.stdout, 15));
   } else if (d.mode === 'vps-ssh') {
     const remote = 'cd ' + shellQuote(d.ssh.path) + ' && ' + d.ssh.update;
@@ -523,6 +531,10 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
       review: review.needsReview(cfg.review, files) ? reviewGate(dir, cfg, n) : { ok: true },
     }));
     if (!gate.ok) throw new Stop(4, 'gate refused: ' + gate.reason);
+    if (cfg.mergeGate) {
+      const g = time('mergeGate', () => common.run(cfg.mergeGate, [], { shell: true, cwd: dir, env: deliverEnv(cfg, { pr: n, branch, head }) }));
+      if (g.status !== 0) throw new Stop(4, 'merge gate refused (' + cfg.mergeGate + '):' + '\n' + common.tail((g.stdout || '') + '\n' + (g.stderr || ''), 20));
+    }
     if (flags['wait-for-checks'] && !pipelineRequired) {
       time('checks', () => waitForChecks(cfg, forge, n, head, dir, baseline.base));
     }
@@ -546,6 +558,9 @@ async function finishDelivery({ cfg, forge, dir, branch, cleanupRoot, n, merged,
   const finished = (step) => progress && fs.statSync(progress + step, { throwIfNoEntry: false });
   const mark = (step) => fs.writeFileSync(progress + step, '', { flag: 'wx' });
   const problems = [];
+  // The repo root, read before cleanup removes the worktree: deploy.command runs from there.
+  let root = null;
+  try { root = cleanupRoot || mainRoot(dir); } catch (_) { root = null; }
   const cleanup = () => {
     const started = performance.now();
     try {
@@ -561,11 +576,11 @@ async function finishDelivery({ cfg, forge, dir, branch, cleanupRoot, n, merged,
   try {
     if (finished('.done')) return 0;
     if (!finished('.deployed')) {
-      if (isGitLab || cfg.deploy.mode === 'vps-actions') {
+      if (isGitLab || cfg.deploy.mode === 'vps-actions' || cfg.deploy.mode === 'command') {
         merged = forge.mergeCommit(n);
         if (!merged) throw new Error('could not identify the merge commit for deploy');
       }
-      await deploy(cfg, forge, merged);
+      await deploy(cfg, forge, merged, { pr: n, branch, root });
       if (isGitLab) mark('.deployed');
     }
   } catch (e) { problems.push(e.message); }
@@ -593,7 +608,7 @@ function waitForChecks(cfg, forge, n, head, dir, testedBase) {
   }
 }
 
-module.exports = { deliver, needRetest, decideGate, isDocsOnly, dirtyFiles, inWindow, checkHealth, shellQuote, dependencyChanges };
+module.exports = { deliver, deliverEnv, needRetest, decideGate, isDocsOnly, dirtyFiles, inWindow, checkHealth, shellQuote, dependencyChanges };
 
 if (require.main === module) {
   deliver(process.argv.slice(2)).then((code) => process.exit(code), (e) => {
