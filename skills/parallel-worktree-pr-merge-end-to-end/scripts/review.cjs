@@ -203,12 +203,27 @@ function discardReviewerEdits(dir, head, untrackedBefore) {
   return true;
 }
 
+// Submodule folders recorded in the index (mode 160000). A reviewer never moves a submodule pointer: a moved
+// pointer is the checkout drifting, not a fix, and pushing it can point the PR at a commit nobody reviewed.
+function submodulePaths(dir) {
+  const ls = common.git(dir, ['ls-files', '-s', '-z']);
+  if (ls.status !== 0) return new Set();
+  const out = new Set();
+  for (const entry of ls.stdout.split('\0').filter(Boolean)) {
+    const m = /^160000 [0-9a-f]+ \d+\t(.+)$/.exec(entry);
+    if (m) out.add(m[1]);
+  }
+  return out;
+}
+
 function commitLeftovers(dir, ignore) {
   const st = common.git(dir, ['status', '--porcelain', '-z']);
   if (st.status !== 0) throw new Error('could not read reviewer changes');
+  const subs = submodulePaths(dir);
   const files = [];
   for (const entry of st.stdout.split('\0').filter(Boolean)) {
     const f = entry.slice(3);
+    if (subs.has(f)) continue;
     if (!ignore.some((i) => f === i || f.startsWith(i + '/'))) files.push(f);
   }
   if (!files.length) return false;
@@ -358,7 +373,7 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
 
 module.exports = {
   globToRegExp, needsReview, engineAllowed, pickEngine, parseVerdict, formatReviewFile, parseReviewFile,
-  gateReviewOk, extractSymbols, buildPrompt, engineCommand, listChanged, normPath,
+  gateReviewOk, extractSymbols, buildPrompt, engineCommand, listChanged, normPath, commitLeftovers, submodulePaths,
 };
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
