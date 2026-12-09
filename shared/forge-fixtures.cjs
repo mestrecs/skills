@@ -32,7 +32,7 @@ if (a[0] === 'api') {
 } else if (a[0] === 'pr' && a[1] === 'edit') { save(); }
 else if (a[0] === 'pr' && a[1] === 'view') {
   const p = st.prs.find((x) => x.number === Number(a[2]));
-  console.log(JSON.stringify({ headRefOid: git('rev-parse', 'refs/heads/' + p.head), headRefName: p.head, title: p.title, body: p.body }));
+  console.log(JSON.stringify({ headRefOid: git('rev-parse', 'refs/heads/' + p.head), headRefName: p.head, title: p.title, body: p.body, mergeCommit: p.mergeSha ? { oid: p.mergeSha } : null }));
 } else if (a[0] === 'pr' && a[1] === 'checks') {
   if (!a.includes('--watch')) process.exit(1);
   if (process.env.FAKE_CHECKS_FAIL) { save(); console.error('checks failed'); process.exit(1); }
@@ -44,7 +44,7 @@ else if (a[0] === 'pr' && a[1] === 'view') {
   if (opt('--author-email')) st.calls.push('AUTHOR ' + opt('--author-email'));
   if (!want || want !== have) { save(); console.error('head commit does not match'); process.exit(1); }
   try { git('merge-base', '--is-ancestor', 'refs/heads/main', have); } catch (_) { save(); console.error('not fast-forward'); process.exit(1); }
-  git('update-ref', 'refs/heads/main', have); p.state = 'merged'; save();
+  git('update-ref', 'refs/heads/main', have); p.state = 'merged'; p.mergeSha = have; save();
 } else { console.error('fake gh: unsupported ' + a.join(' ')); process.exit(1); }
 save();
 `;
