@@ -163,11 +163,66 @@ function engineCommand(name, engCfg) {
 
 // ---------- I/O ----------
 
-function readQuota(name) {
+function readQuota(name, env) {
   try {
     const q = JSON.parse(fs.readFileSync(path.join(common.parallelHome(), 'quota-' + name + '.json'), 'utf8'));
     if (typeof q.windowPct === 'number' && typeof q.weekPct === 'number') return q;
-  } catch (_) { /* unreadable: allowed, one at a time */ }
+  } catch (_) { /* no quota file: try the Codex seats below */ }
+  if (name === 'codex') return codexSeatsQuota(codexSeats(env));
+  return null;
+}
+
+// PURE. Lines of one recorded Codex session (rollout JSONL) -> the last rate-limit reading { windowPct, weekPct } or
+// null. A window whose reset time has passed counts as 0 (it was refilled since).
+function lastRateLimits(lines, nowSec) {
+  let last = null;
+  for (const l of lines) {
+    let j;
+    try { j = JSON.parse(l); } catch (_) { continue; }
+    const p = j && j.payload;
+    const rl = p && p.type === 'token_count' && p.rate_limits;
+    if (!rl || !rl.primary || !rl.secondary) continue;
+    const pct = (w) => (typeof w.resets_at === 'number' && w.resets_at < nowSec ? 0 : Number(w.used_percent) || 0);
+    last = { windowPct: pct(rl.primary), weekPct: pct(rl.secondary) };
+  }
+  return last;
+}
+
+// Codex quota read from the seats' own recorded sessions (CODEX_HOME/sessions/YYYY/MM/DD/*.jsonl), when no quota file
+// exists. The seat with the most room wins (the tighter of window and week). No seat readable: null, one at a time,
+// as before. Field report 2026-12-10: no quota file was ever written, so every review ran alone and the next one
+// queued up to 9 minutes while maxParallel allowed 3 and the seat in use was at 36% of its window.
+function codexSeatsQuota(seats, nowMs) {
+  const now = typeof nowMs === 'number' ? nowMs : Date.now();
+  let best = null;
+  for (const seat of seats || []) {
+    const reading = newestSessionReading(seat.home, now);
+    if (!reading) continue;
+    const tight = Math.max(reading.windowPct, reading.weekPct);
+    if (!best || tight < best.tight) best = Object.assign({ tight, seat: seat.name, at: now }, reading);
+  }
+  if (!best) return null;
+  delete best.tight;
+  return best;
+}
+
+function newestSessionReading(home, nowMs) {
+  const ls = (p) => { try { return fs.readdirSync(p).sort().reverse(); } catch (_) { return []; } };
+  const base = path.join(home, 'sessions');
+  let seen = 0;
+  for (const y of ls(base)) for (const m of ls(path.join(base, y))) for (const d of ls(path.join(base, y, m))) {
+    const dir = path.join(base, y, m, d);
+    const files = ls(dir).filter((f) => f.endsWith('.jsonl'))
+      .map((f) => { const p = path.join(dir, f); let t = 0; try { t = fs.statSync(p).mtimeMs; } catch (_) { /* gone */ } return { p, t }; })
+      .sort((a, b) => b.t - a.t);
+    for (const f of files) {
+      if (++seen > 8) return null;
+      let lines = [];
+      try { lines = fs.readFileSync(f.p, 'utf8').split(/\r?\n/).filter(Boolean); } catch (_) { continue; }
+      const r = lastRateLimits(lines, Math.floor(nowMs / 1000));
+      if (r) return r;
+    }
+  }
   return null;
 }
 
@@ -430,7 +485,7 @@ module.exports = {
   engineErrorTail,
   globToRegExp, needsReview, engineAllowed, pickEngine, parseVerdict, formatReviewFile, parseReviewFile,
   gateReviewOk, extractSymbols, buildPrompt, engineCommand, listChanged, normPath, commitLeftovers, submodulePaths,
-  codexSeats, runAcrossSeats,
+  codexSeats, runAcrossSeats, readQuota, lastRateLimits, codexSeatsQuota,
 };
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
