@@ -92,7 +92,7 @@ How to ask, per tool:
 
 When `docsDirectToBase` is true, `deliver.cjs` sends docs-only changes straight to the base branch and skips review.
 
-Set `testCommand` to a command string or a list of commands. The queue runs all commands in one slot even if one fails, then lists failures together and prints the path to the full redacted log. The delivery record in `~/.parallel-pr/queue.jsonl` includes stage timings, reviewer engine and fix commit time when available, and counts of BLOCKs and distinct reviewed heads.
+Set `testCommand` to a command string or a list of commands. The queue runs all commands in one slot even if one fails, then lists failures together and prints the path to the full redacted log. The delivery record in `~/.parallel-pr/queue.jsonl` includes the branch and head (also when it stops before a PR exists), stage timings, reviewer engine and fix commit time when available, and counts of BLOCKs and distinct reviewed heads. A review record of an engine that failed or gave no verdict carries `engineError`: the last 300 characters of its error output, secrets redacted.
 
 ## Review in one pass
 
