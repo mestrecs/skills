@@ -20,9 +20,11 @@ function cleanEnv(extra) {
 
 function run(cmd, args, opts) {
   const o = opts || {};
+  const env = cleanEnv(o.env);
+  if (o.unset) for (const k of Object.keys(env)) if (o.unset.includes(k.toUpperCase())) delete env[k];
   const r = cp.spawnSync(cmd, args, {
     cwd: o.cwd,
-    env: cleanEnv(o.env),
+    env,
     input: o.input,
     encoding: 'utf8',
     shell: !!o.shell,
