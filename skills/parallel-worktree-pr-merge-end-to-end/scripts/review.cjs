@@ -230,7 +230,7 @@ function commitLeftovers(dir, ignore) {
   const add = common.git(dir, ['--literal-pathspecs', 'add', '--'].concat(files));
   if (add.status !== 0) throw new Error('could not stage reviewer changes');
   const commit = common.git(dir, ['--literal-pathspecs', 'commit', '-m', 'review: fixes by the reviewer', '--'].concat(files));
-  if (commit.status !== 0) throw new Error('could not commit reviewer changes');
+  if (commit.status !== 0) throw new Error('could not commit reviewer changes: ' + String(commit.stderr || commit.stdout || '').trim().slice(0, 400));
   return true;
 }
 
