@@ -189,12 +189,19 @@ function codexSeats(env) {
 // Runs the engine once per seat until one gives a usable verdict. A seat that fails without touching the worktree
 // (out of credits, rate limit, signed out) hands over to the next seat; a seat that left edits stops the rotation,
 // so two seats never write over each other. No seats: one run with the inherited environment.
+// Every seat that failed is kept in `failed` ({ name, exit, ms, error }) so the queue log shows why each one was passed
+// over, not only the last (field report 2026-12-10: three seats were skipped in ~5 minutes and only the last error was
+// logged).
 function runAcrossSeats(seats, runOnce, worktreeUnchanged) {
-  if (!seats.length) return { res: runOnce(null), seat: null };
+  if (!seats.length) return { res: runOnce(null), seat: null, failed: [] };
+  const failed = [];
   let last = null;
   for (const seat of seats) {
-    last = { res: runOnce(seat), seat };
+    const started = Date.now();
+    last = { res: runOnce(seat), seat, failed };
     if (last.res.status === 0 && parseVerdict(last.res.stdout)) return last;
+    failed.push({ name: seat.name, exit: last.res.status, ms: Date.now() - started,
+      error: engineErrorTail(last.res) || (last.res.status === 0 ? 'no verdict line in the output' : '') });
     if (!worktreeUnchanged()) return last;
   }
   return last;
@@ -359,6 +366,7 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
     const dirtyBefore = common.git(dir, ['status', '--porcelain', '--untracked-files=no']).stdout.trim() !== '';
     let res;
     let seat = null;
+    let seatFailures = [];
     try {
       const cmd = engineCommand(pick.engine, rc[pick.engine]);
       console.error('[review] running ' + pick.engine);
@@ -370,12 +378,14 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
       }, () => common.git(dir, ['status', '--porcelain']).stdout === statusBefore);
       res = ran.res;
       seat = ran.seat;
+      seatFailures = ran.failed || [];
     } finally {
       common.releaseLock(slot);
     }
     const verdict = res.status === 0 ? parseVerdict(res.stdout) : null;
     common.appendLog(logFile, Object.assign({ event: 'review', repo: cfg.repo, engine: pick.engine, pr: f.pr, head, exit: res.status, waitedMs: Date.now() - started },
-      seat ? { account: seat.name } : {}, verdict ? {} : { engineError: engineErrorTail(res) }));
+      seat ? { account: seat.name } : {}, verdict ? {} : { engineError: engineErrorTail(res) },
+      seatFailures.length ? { seatFailures } : {}));
     if (!verdict) {
       console.error('[review] ' + pick.engine + ' gave no usable verdict (exit ' + res.status + '); trying the next engine');
       tried.push(pick.engine);
