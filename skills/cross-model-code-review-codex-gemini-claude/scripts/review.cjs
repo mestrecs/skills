@@ -1174,6 +1174,7 @@ async function reviewInWorktree({
           engine: res.engine,
           ...(res.account ? { account: res.account } : {}),
           pr: flags.pr || null,
+          ...(flags.repo ? { repo: flags.repo } : {}),
           base: baseRef,
           verdict,
           reviewedHead,
