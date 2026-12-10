@@ -151,3 +151,41 @@ test('readQuota: no quota file + a readable seat = a quota, so pickEngine is no 
     for (const d of [seat, esHome, ppHome]) fs.rmSync(d, { recursive: true, force: true });
   }
 });
+
+test('runAcrossSeats: a seat out of credits that left edits hands over once the edits are undone', () => {
+  const tried = [];
+  let dirty = false;
+  let discards = 0;
+  const ran = r.runAcrossSeats([{ name: 'a', home: '/a' }, { name: 'b', home: '/b' }],
+    (s) => { tried.push(s.name); dirty = true; return s.name === 'a' ? noCredit : ok; },
+    () => !dirty, () => { discards++; dirty = false; return true; });
+  assert.deepStrictEqual(tried, ['a', 'b']);
+  assert.strictEqual(discards, 1);
+  assert.strictEqual(ran.seat.name, 'b');
+});
+
+test('runAcrossSeats: edits left by a non-quota failure, or that cannot be undone, still stop the rotation', () => {
+  const crash = { status: 1, stdout: '', stderr: 'TypeError: boom' };
+  for (const [res, undo] of [[crash, () => true], [noCredit, () => false], [noCredit, undefined]]) {
+    const tried = [];
+    r.runAcrossSeats([{ name: 'a', home: '/a' }, { name: 'b', home: '/b' }],
+      (s) => { tried.push(s.name); return res; }, () => false, undo);
+    assert.deepStrictEqual(tried, ['a']);
+  }
+});
+
+test('seatExhausted: credits, usage and rate limits count; a clean exit or another error does not', () => {
+  assert.strictEqual(r.seatExhausted(noCredit), true);
+  assert.strictEqual(r.seatExhausted({ status: 1, stderr: "You've hit your usage limit." }), true);
+  assert.strictEqual(r.seatExhausted({ status: 1, stdout: 'stream error: 429 Too Many Requests' }), true);
+  assert.strictEqual(r.seatExhausted({ status: 1, stderr: 'TypeError: boom' }), false);
+  assert.strictEqual(r.seatExhausted({ status: 0, stdout: 'mentions rate limit in the review text' }), false);
+});
+
+test('orderSeatsByRoom: most room first; unreadable seats keep their place after the read ones', () => {
+  const readings = { busy: { windowPct: 36, weekPct: 10 }, full: { windowPct: 0, weekPct: 99 }, free: { windowPct: 0, weekPct: 1 } };
+  const seats = ['busy', 'none', 'full', 'free', 'boom'].map((name) => ({ name, home: '/' + name }));
+  const order = r.orderSeatsByRoom(seats, (s) => { if (s.name === 'boom') throw new Error('x'); return readings[s.name] || null; });
+  assert.deepStrictEqual(order.map((s) => s.name), ['free', 'busy', 'full', 'none', 'boom']);
+  assert.deepStrictEqual(r.orderSeatsByRoom([], () => null), []);
+});

@@ -247,7 +247,11 @@ function codexSeats(env) {
 // Every seat that failed is kept in `failed` ({ name, exit, ms, error }) so the queue log shows why each one was passed
 // over, not only the last (field report 2026-12-10: three seats were skipped in ~5 minutes and only the last error was
 // logged).
-function runAcrossSeats(seats, runOnce, worktreeUnchanged) {
+// A seat that ran out mid-review may already have edited the worktree. When the failure is the seat's own quota
+// (out of credits, usage or rate limit) and `discardEdits` undoes those edits, the next seat still gets its turn,
+// instead of the whole review falling to the next engine (field report 2026-12-10: PR 1328, conta2 ran out of credits
+// after 6 minutes with edits left, and the review went to Claude while conta3 was free).
+function runAcrossSeats(seats, runOnce, worktreeUnchanged, discardEdits) {
   if (!seats.length) return { res: runOnce(null), seat: null, failed: [] };
   const failed = [];
   let last = null;
@@ -257,9 +261,28 @@ function runAcrossSeats(seats, runOnce, worktreeUnchanged) {
     if (last.res.status === 0 && parseVerdict(last.res.stdout)) return last;
     failed.push({ name: seat.name, exit: last.res.status, ms: Date.now() - started,
       error: engineErrorTail(last.res) || (last.res.status === 0 ? 'no verdict line in the output' : '') });
-    if (!worktreeUnchanged()) return last;
+    if (worktreeUnchanged()) continue;
+    if (!(seatExhausted(last.res) && typeof discardEdits === 'function' && discardEdits())) return last;
   }
   return last;
+}
+
+// PURE. The engine stopped because this seat has no quota left (not because the review itself failed).
+function seatExhausted(res) {
+  const text = String((res && (res.stderr || '') + '\n' + (res.stdout || '')) || '');
+  return res && res.status !== 0 && /out of credits|usage limit|rate limit|quota exceeded|\b429\b/i.test(text);
+}
+
+// The seats in the order to try: the most room first (the tighter of window and week, from each seat's own recorded
+// sessions); a seat with no reading keeps its configured place after them. Field report 2026-12-10: every review
+// started on conta2 (first in the config) while conta3 was nearly unused.
+function orderSeatsByRoom(seats, readingOf) {
+  const read = (seat) => { try { return readingOf(seat); } catch (_) { return null; } };
+  const scored = (seats || []).map((seat, i) => {
+    const r = read(seat);
+    return { seat, i, tight: r ? Math.max(r.windowPct, r.weekPct) : Infinity };
+  });
+  return scored.sort((a, b) => (a.tight - b.tight) || (a.i - b.i)).map((x) => x.seat);
 }
 
 // PURE. The end of a failed engine's error output for the queue log: at most 300 characters, secrets redacted.
@@ -426,11 +449,15 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
       const cmd = engineCommand(pick.engine, rc[pick.engine]);
       console.error('[review] running ' + pick.engine);
       const statusBefore = common.git(dir, ['status', '--porcelain']).stdout;
-      const ran = runAcrossSeats(pick.engine === 'codex' ? codexSeats() : [], (s) => {
+      const now = Date.now();
+      const seats = pick.engine === 'codex' ? orderSeatsByRoom(codexSeats(), (s) => newestSessionReading(s.home, now)) : [];
+      const ran = runAcrossSeats(seats, (s) => {
         if (s) console.error('[review] codex seat ' + s.name);
         return common.engineRun(pick.engine, cmd.args, Object.assign({ cwd: dir, input: prompt, timeout: 25 * 60 * 1000 },
           s ? { env: { CODEX_HOME: s.home }, unset: SEAT_ENV_DROP } : {}));
-      }, () => common.git(dir, ['status', '--porcelain']).stdout === statusBefore);
+      }, () => common.git(dir, ['status', '--porcelain']).stdout === statusBefore,
+      () => !dirtyBefore && discardReviewerEdits(dir, head, untrackedBefore)
+        && common.git(dir, ['status', '--porcelain']).stdout === statusBefore);
       res = ran.res;
       seat = ran.seat;
       seatFailures = ran.failed || [];
@@ -485,7 +512,7 @@ module.exports = {
   engineErrorTail,
   globToRegExp, needsReview, engineAllowed, pickEngine, parseVerdict, formatReviewFile, parseReviewFile,
   gateReviewOk, extractSymbols, buildPrompt, engineCommand, listChanged, normPath, commitLeftovers, submodulePaths,
-  codexSeats, runAcrossSeats, readQuota, lastRateLimits, codexSeatsQuota,
+  codexSeats, runAcrossSeats, readQuota, lastRateLimits, codexSeatsQuota, seatExhausted, orderSeatsByRoom,
 };
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
