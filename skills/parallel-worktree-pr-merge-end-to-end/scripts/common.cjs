@@ -20,8 +20,12 @@ function cleanEnv(extra) {
 
 function run(cmd, args, opts) {
   const o = opts || {};
-  const env = cleanEnv(o.env);
+  // `unset` drops INHERITED keys only; what the caller passes in `env` always wins. Field report 2026-12-10: the
+  // Codex seat rotation passed CODEX_HOME in `env` and in `unset`, the seat home was deleted again, and every seat ran
+  // on the default login (out of credits) while the configured seats had quota.
+  const env = cleanEnv();
   if (o.unset) for (const k of Object.keys(env)) if (o.unset.includes(k.toUpperCase())) delete env[k];
+  Object.assign(env, o.env || {});
   const r = cp.spawnSync(cmd, args, {
     cwd: o.cwd,
     env,

@@ -71,6 +71,20 @@ test('codexSeats: reads codex.accounts from the cross-model config; broken or mi
   }
 });
 
+test('common.run: a key passed in env survives the same key in unset (the seat home is the one the seat runs on)', () => {
+  const saved = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = '/inherited/home';
+  try {
+    const out = common.run(process.execPath, ['-e', 'process.stdout.write(process.env.CODEX_HOME || "")'],
+      { env: { CODEX_HOME: '/seat/home' }, unset: ['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'CODEX_ACCESS_TOKEN'] });
+    assert.strictEqual(out.stdout, '/seat/home');
+    const sem = common.run(process.execPath, ['-e', 'process.stdout.write(process.env.CODEX_HOME || "none")'], { unset: ['CODEX_HOME'] });
+    assert.strictEqual(sem.stdout, 'none');
+  } finally {
+    if (saved === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = saved;
+  }
+});
+
 test('common.run: unset drops inherited keys (any case) and keeps the seat home', () => {
   const saved = process.env.OPENAI_API_KEY;
   process.env.OPENAI_API_KEY = 'inherited-placeholder';
