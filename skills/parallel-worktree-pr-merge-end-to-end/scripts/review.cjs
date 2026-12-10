@@ -200,6 +200,13 @@ function runAcrossSeats(seats, runOnce, worktreeUnchanged) {
   return last;
 }
 
+// PURE. The end of a failed engine's error output for the queue log: at most 300 characters, secrets redacted.
+function engineErrorTail(res) {
+  const { redact } = require('./pr-body.cjs');
+  const text = redact(String((res && (res.stderr || res.error && res.error.message)) || '')).replace(/\s+/g, ' ').trim();
+  return text.length > 300 ? text.slice(-300) : text;
+}
+
 function listChanged(dir, base) {
   const r = common.git(dir, ['diff', '--name-only', 'origin/' + base + '...HEAD']);
   return r.status === 0 ? r.stdout.split(/\r?\n/).filter(Boolean) : [];
@@ -366,9 +373,9 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
     } finally {
       common.releaseLock(slot);
     }
-    common.appendLog(logFile, Object.assign({ event: 'review', repo: cfg.repo, engine: pick.engine, pr: f.pr, head, exit: res.status, waitedMs: Date.now() - started },
-      seat ? { account: seat.name } : {}));
     const verdict = res.status === 0 ? parseVerdict(res.stdout) : null;
+    common.appendLog(logFile, Object.assign({ event: 'review', repo: cfg.repo, engine: pick.engine, pr: f.pr, head, exit: res.status, waitedMs: Date.now() - started },
+      seat ? { account: seat.name } : {}, verdict ? {} : { engineError: engineErrorTail(res) }));
     if (!verdict) {
       console.error('[review] ' + pick.engine + ' gave no usable verdict (exit ' + res.status + '); trying the next engine');
       tried.push(pick.engine);
@@ -410,6 +417,7 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
 }
 
 module.exports = {
+  engineErrorTail,
   globToRegExp, needsReview, engineAllowed, pickEngine, parseVerdict, formatReviewFile, parseReviewFile,
   gateReviewOk, extractSymbols, buildPrompt, engineCommand, listChanged, normPath, commitLeftovers, submodulePaths,
   codexSeats, runAcrossSeats,
