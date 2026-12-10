@@ -493,8 +493,8 @@ fs.writeFileSync(args[args.indexOf('-o') + 1], 'VERDICT: APPROVE');
       const accounts = names?.map((name) => ({ name, home: path.join(tmp, name) }));
       fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ codex: { accounts }, switchOn: { ceilingValidMinutes: 1 } }));
     },
-    run() {
-      return cp.spawnSync(process.execPath, [REVIEW_SCRIPT, '--engine', 'codex', '--dir', repo, '--base', 'main', '--no-commit'], {
+    run(extra = []) {
+      return cp.spawnSync(process.execPath, [REVIEW_SCRIPT, '--engine', 'codex', '--dir', repo, '--base', 'main', '--no-commit', ...extra], {
         env: {
           ...process.env, CODEX_HOME: path.join(tmp, 'inherited-seat'), ENGINE_SWITCH_HOME: home,
           ENGINE_SWITCH_BIN_CODEX: fakeBin, TEST_ATTEMPTS: attemptsFile,
@@ -543,6 +543,16 @@ test('review skips marked and over-quota accounts and retries the same prompt in
   const audit = fs.readFileSync(path.join(home, 'review-history.jsonl'), 'utf8');
   assert.strictEqual(JSON.parse(audit).account, 'next');
   assert.ok(!audit.includes(path.dirname(home)));
+});
+
+test('review history names the repository when --repo is given, so a PR number of one repo never vouches for another', (t) => {
+  const fixture = setupReviewAccounts(t);
+  fixture.config(undefined);
+  assert.strictEqual(fixture.run().status, 0);
+  assert.strictEqual(fixture.run(['--repo', 'owner/name']).status, 0);
+  const lines = fs.readFileSync(path.join(fixture.home, 'review-history.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.strictEqual('repo' in lines[0], false);
+  assert.strictEqual(lines[1].repo, 'owner/name');
 });
 
 test('review returns exit 3 and records the engine ceiling when all Codex accounts are exhausted', (t) => {
