@@ -96,3 +96,58 @@ test('common.run: unset drops inherited keys (any case) and keeps the seat home'
     if (saved === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = saved;
   }
 });
+
+// Field report (2026-12-10): no quota file was ever written, so pickEngine saw no quota, set solo, and every review ran
+// alone (one queued 9 minutes) while maxParallel allowed 3. The quota now comes from the seats' recorded sessions.
+function sessionLine(win, week, winReset, weekReset) {
+  return JSON.stringify({ payload: { type: 'token_count', rate_limits: {
+    primary: { used_percent: win, resets_at: winReset }, secondary: { used_percent: week, resets_at: weekReset } } } });
+}
+function seatWith(lines) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-quota-'));
+  const dir = path.join(home, 'sessions', '2026', '12', '10');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'rollout-a.jsonl'), lines.join('\n') + '\n');
+  return home;
+}
+
+test('lastRateLimits: the last reading wins; a window whose reset passed counts 0', () => {
+  const now = 1000;
+  assert.deepStrictEqual(r.lastRateLimits([sessionLine(10, 5, 2000, 9000), sessionLine(36, 10, 2000, 9000)], now), { windowPct: 36, weekPct: 10 });
+  assert.deepStrictEqual(r.lastRateLimits([sessionLine(80, 50, 900, 9000)], now), { windowPct: 0, weekPct: 50 });
+  assert.strictEqual(r.lastRateLimits(['not json', JSON.stringify({ payload: { type: 'token_count' } })], now), null);
+});
+
+test('codexSeatsQuota: the seat with the most room wins; no readable seat = null (one at a time, as before)', () => {
+  const far = 4e9;
+  const busy = seatWith([sessionLine(36, 10, far, far)]);
+  const full = seatWith([sessionLine(0, 99, far, far)]);
+  const free = seatWith([sessionLine(5, 1, far, far)]);
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-quota-'));
+  try {
+    const q = r.codexSeatsQuota([{ name: 'busy', home: busy }, { name: 'full', home: full }, { name: 'free', home: free }], 1000 * 1000);
+    assert.deepStrictEqual([q.seat, q.windowPct, q.weekPct], ['free', 5, 1]);
+    assert.strictEqual(r.codexSeatsQuota([{ name: 'empty', home: empty }]), null);
+    assert.strictEqual(r.codexSeatsQuota([]), null);
+  } finally { for (const d of [busy, full, free, empty]) fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('readQuota: no quota file + a readable seat = a quota, so pickEngine is no longer solo', () => {
+  const far = 4e9;
+  const seat = seatWith([sessionLine(36, 10, far, far)]);
+  const esHome = fs.mkdtempSync(path.join(os.tmpdir(), 'es-home-'));
+  const ppHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-home-'));
+  const before = process.env.PARALLEL_PR_HOME;
+  try {
+    fs.writeFileSync(path.join(esHome, 'config.json'), JSON.stringify({ codex: { accounts: [{ name: 'conta2', home: seat }] } }));
+    process.env.PARALLEL_PR_HOME = ppHome;
+    const q = r.readQuota('codex', { ENGINE_SWITCH_HOME: esHome });
+    assert.deepStrictEqual([q.windowPct, q.weekPct, q.seat], [36, 10, 'conta2']);
+    const pick = r.pickEngine({ engines: ['codex'], codex: { maxWindowPct: 90, maxWeekPct: 80 } }, { codex: true }, { codex: q }, []);
+    assert.strictEqual(pick && pick.solo, false, 'with a quota under the ceilings the review may run in parallel');
+    assert.strictEqual(r.readQuota('gemini', { ENGINE_SWITCH_HOME: esHome }), null, 'other engines unchanged');
+  } finally {
+    if (before === undefined) delete process.env.PARALLEL_PR_HOME; else process.env.PARALLEL_PR_HOME = before;
+    for (const d of [seat, esHome, ppHome]) fs.rmSync(d, { recursive: true, force: true });
+  }
+});
