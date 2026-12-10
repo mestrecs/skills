@@ -320,6 +320,9 @@ async function deliver(argv, readConfig = loadConfig) {
     record.exit = err.exitCode || 2;
     throw err;
   } finally {
+    // branch and head are written on every outcome, also when the delivery stops before a PR exists
+    if (!record.branch) record.branch = common.git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim() || undefined;
+    if (!record.head) record.head = common.git(dir, ['rev-parse', 'HEAD']).stdout.trim() || undefined;
     record.totalMs = Math.round(performance.now() - started);
     common.appendLog(path.join(common.parallelHome(), 'queue.jsonl'), record);
   }
@@ -335,6 +338,8 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
   };
   const base = cfg.baseBranch;
   const branch = common.gitOut(dir, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  record.branch = branch;
+  record.head = common.git(dir, ['rev-parse', 'HEAD']).stdout.trim() || undefined;
   if (branch === 'HEAD' || branch === base) throw new Stop(2, 'run this from a task branch, not from ' + branch);
   // a submodule left behind by an earlier run (the base moved its pointer) is not uncommitted work
   for (const note of alignSubmodules(dir)) say(note);
