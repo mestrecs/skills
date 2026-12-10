@@ -171,6 +171,35 @@ function readQuota(name) {
   return null;
 }
 
+// Codex seats configured for the cross-model review skill (codex.accounts in ENGINE_SWITCH_HOME/config.json, default
+// ~/.engine-switch). Without them this review ran only the inherited seat, and one seat out of credits sent every review
+// straight to the next engine (field report 2026-12-10: "Your workspace is out of credits" on the default seat while
+// three other seats were free).
+const SEAT_ENV_DROP = ['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'CODEX_ACCESS_TOKEN'];
+function codexSeats(env) {
+  const e = env || process.env;
+  const home = e.ENGINE_SWITCH_HOME || path.join(require('os').homedir(), '.engine-switch');
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8'));
+    const list = cfg && cfg.codex && Array.isArray(cfg.codex.accounts) ? cfg.codex.accounts : [];
+    return list.filter((a) => a && typeof a.name === 'string' && typeof a.home === 'string' && a.home.trim() !== '');
+  } catch (_) { return []; }
+}
+
+// Runs the engine once per seat until one gives a usable verdict. A seat that fails without touching the worktree
+// (out of credits, rate limit, signed out) hands over to the next seat; a seat that left edits stops the rotation,
+// so two seats never write over each other. No seats: one run with the inherited environment.
+function runAcrossSeats(seats, runOnce, worktreeUnchanged) {
+  if (!seats.length) return { res: runOnce(null), seat: null };
+  let last = null;
+  for (const seat of seats) {
+    last = { res: runOnce(seat), seat };
+    if (last.res.status === 0 && parseVerdict(last.res.stdout)) return last;
+    if (!worktreeUnchanged()) return last;
+  }
+  return last;
+}
+
 function listChanged(dir, base) {
   const r = common.git(dir, ['diff', '--name-only', 'origin/' + base + '...HEAD']);
   return r.status === 0 ? r.stdout.split(/\r?\n/).filter(Boolean) : [];
@@ -322,14 +351,23 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
     const untrackedBefore = untrackedFiles(dir);
     const dirtyBefore = common.git(dir, ['status', '--porcelain', '--untracked-files=no']).stdout.trim() !== '';
     let res;
+    let seat = null;
     try {
       const cmd = engineCommand(pick.engine, rc[pick.engine]);
       console.error('[review] running ' + pick.engine);
-      res = common.engineRun(pick.engine, cmd.args, { cwd: dir, input: prompt, timeout: 25 * 60 * 1000 });
+      const statusBefore = common.git(dir, ['status', '--porcelain']).stdout;
+      const ran = runAcrossSeats(pick.engine === 'codex' ? codexSeats() : [], (s) => {
+        if (s) console.error('[review] codex seat ' + s.name);
+        return common.engineRun(pick.engine, cmd.args, Object.assign({ cwd: dir, input: prompt, timeout: 25 * 60 * 1000 },
+          s ? { env: { CODEX_HOME: s.home }, unset: SEAT_ENV_DROP } : {}));
+      }, () => common.git(dir, ['status', '--porcelain']).stdout === statusBefore);
+      res = ran.res;
+      seat = ran.seat;
     } finally {
       common.releaseLock(slot);
     }
-    common.appendLog(logFile, { event: 'review', repo: cfg.repo, engine: pick.engine, pr: f.pr, head, exit: res.status, waitedMs: Date.now() - started });
+    common.appendLog(logFile, Object.assign({ event: 'review', repo: cfg.repo, engine: pick.engine, pr: f.pr, head, exit: res.status, waitedMs: Date.now() - started },
+      seat ? { account: seat.name } : {}));
     const verdict = res.status === 0 ? parseVerdict(res.stdout) : null;
     if (!verdict) {
       console.error('[review] ' + pick.engine + ' gave no usable verdict (exit ' + res.status + '); trying the next engine');
@@ -374,6 +412,7 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
 module.exports = {
   globToRegExp, needsReview, engineAllowed, pickEngine, parseVerdict, formatReviewFile, parseReviewFile,
   gateReviewOk, extractSymbols, buildPrompt, engineCommand, listChanged, normPath, commitLeftovers, submodulePaths,
+  codexSeats, runAcrossSeats,
 };
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
