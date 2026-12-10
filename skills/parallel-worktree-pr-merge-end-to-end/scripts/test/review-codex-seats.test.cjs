@@ -19,6 +19,16 @@ test('runAcrossSeats: a seat out of credits hands over to the next one', () => {
   assert.deepStrictEqual(tried, ['a', 'b']);
   assert.strictEqual(ran.seat.name, 'b');
   assert.strictEqual(ran.res, ok);
+  assert.deepStrictEqual(ran.failed.map((f) => [f.name, f.exit]), [['a', 1]]);
+  assert.match(ran.failed[0].error, /out of credits/);
+});
+
+test('runAcrossSeats: a seat that exits 0 without a verdict line is recorded with that reason', () => {
+  const ran = r.runAcrossSeats([{ name: 'a', home: '/a' }, { name: 'b', home: '/b' }],
+    (s) => (s.name === 'a' ? { status: 0, stdout: 'thinking...' } : ok), () => true);
+  assert.strictEqual(ran.seat.name, 'b');
+  assert.deepStrictEqual(ran.failed.map((f) => f.name), ['a']);
+  assert.match(ran.failed[0].error, /no verdict line/);
 });
 
 test('runAcrossSeats: a seat that touched the worktree stops the rotation', () => {
