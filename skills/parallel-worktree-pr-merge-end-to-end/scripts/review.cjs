@@ -119,8 +119,11 @@ function gateReviewOk(fileText, ctx) {
 // diff, with headers and hunk positions dropped. Two diffs of one file with the same signature make the
 // same change even when the base moved the surrounding lines.
 function netDiffSignature(diffText) {
-  return String(diffText).split(/\r?\n/)
-    .filter((l) => (l.startsWith('+') || l.startsWith('-')) && !l.startsWith('+++') && !l.startsWith('---'))
+  const lines = String(diffText).split(/\r?\n/);
+  const first = lines.findIndex((l) => l.startsWith('@@'));
+  if (first < 0) return '';
+  return lines.slice(first)
+    .filter((l) => l.startsWith('+') || l.startsWith('-'))
     .join('\n');
 }
 

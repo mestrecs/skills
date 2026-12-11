@@ -110,4 +110,5 @@ test('netDiffSignature: keeps only added and removed lines, not headers or posit
   assert.strictEqual(r.netDiffSignature(a), r.netDiffSignature(b));
   assert.notStrictEqual(r.netDiffSignature(a), r.netDiffSignature(a.replace('+two', '+three')));
   assert.strictEqual(r.netDiffSignature(''), '');
+  assert.strictEqual(r.netDiffSignature('--- a/x\n+++ b/x\n@@ -1 +1 @@\n--- sql comment\n+++ added plus'), '--- sql comment\n+++ added plus', 'content that looks like a header is kept');
 });
