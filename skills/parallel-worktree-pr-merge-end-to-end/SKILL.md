@@ -88,7 +88,7 @@ How to ask, per tool:
 | 4 | Gate refused, push refused or forge CLI failed | Read the printed reason for the refusal. |
 | 5 | Merge conflict with base | Merge base in the worktree, resolve, commit, run again. |
 | 6 | Tests red | Find the cause. Never retry until green. |
-| 7 | Merge lock busy past `--max-wait` (default 900 s) | Run again later; start the next task meanwhile. |
+| 7 | Merge lock busy past `--max-wait` (default 900 s), or another delivery of the same branch is already running (it stops at once and names the pid) | Run again later; start the next task meanwhile. |
 
 When `docsDirectToBase` is true, `deliver.cjs` sends docs-only changes straight to the base branch and skips review.
 

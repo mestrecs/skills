@@ -106,7 +106,7 @@ test('e2e gitlab: retry without a local suite requires green CI for the same SHA
   assert.equal(h.runs(w), 0);
 });
 
-test('e2e gitlab: concurrent retries after a lost squash response finish once', async (t) => {
+test('e2e gitlab: a concurrent retry after a lost squash response is refused at once and the first finishes once', async (t) => {
   const url = 'https://health.example.invalid';
   const w = h.makeWorld({ forge: 'gitlab', deploy: { mode: 'command', healthUrl: url,
     command: 'node -e "require(\'fs\').appendFileSync(require(\'path\').join(process.env.PARALLEL_PR_HOME, \'deployed\'), \'ok\')"' } });
@@ -155,7 +155,7 @@ globalThis.fetch = async () => { console.error('retry ran health'); return { sta
     let stderr = '';
     second.stderr.setEncoding('utf8').on('data', (chunk) => {
       stderr += chunk;
-      if (/waiting for the merge lock|retry ran health/.test(stderr)) releaseHealth();
+      if (/another delivery of .* is running|retry ran health/.test(stderr)) releaseHealth();
     });
     const secondExit = new Promise((resolve, reject) => {
       second.on('error', reject);
@@ -163,8 +163,8 @@ globalThis.fetch = async () => { console.error('retry ran health'); return { sta
     }).finally(releaseHealth);
     const [firstCode, secondCode] = await Promise.all([first, secondExit]);
     assert.equal(firstCode, 0);
-    assert.equal(secondCode, 0, stderr);
-    assert.match(stderr, /waiting for the merge lock/);
+    assert.equal(secondCode, 7, stderr);
+    assert.match(stderr, /another delivery of .* is running \(pid \d+\); wait for it/);
     assert.doesNotMatch(stderr, /retry ran (health|cleanup)/);
   } finally {
     releaseHealth();
@@ -177,7 +177,7 @@ globalThis.fetch = async () => { console.error('retry ran health'); return { sta
   const { prs, calls } = h.ghState(w);
   assert.equal(prs.length, 1);
   assert.equal(calls.filter((call) => call === 'mr merge').length, 1);
-  assert.deepEqual(calls.slice(-3), ['mr list merged', 'mr view', 'mr list merged']);
+  assert.deepEqual(calls.slice(-2), ['mr list merged', 'mr view']);
   assert.equal(h.mainSha(w), landed);
 });
 
