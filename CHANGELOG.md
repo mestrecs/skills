@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Review stays valid only for the code it saw, also after a base merge.** A file the base branch also changed used to be excused from the "code changed after the review" check no matter what. Now it is excused only when the PR's own net change in that file is the same as at the review. A merge that resolved a conflict by hand in a PR file asks for a new review, and the delivery runs it by itself. A clean merge of the base still keeps the review. A failure to compute the comparison counts as changed.
+
 ## v0.5.0
 
 Review and delivery with less waiting and less paperwork. Every new behaviour is configurable; the review defaults change, so set `review.singlePass: false` and `review.blockCeiling: 2` to keep the old two-BLOCK rounds.

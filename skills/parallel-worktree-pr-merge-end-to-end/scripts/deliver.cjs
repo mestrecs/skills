@@ -224,7 +224,20 @@ function reviewGate(dir, cfg, n) {
   let moved = [];
   const mb = common.git(dir, ['merge-base', rv.head, 'origin/' + cfg.baseBranch]);
   if (mb.status === 0) moved = changedFiles(dir, mb.stdout.trim(), 'origin/' + cfg.baseBranch);
-  const g = review.gateReviewOk(text, { headIsDescendant: desc, filesSinceReview: since, baseMovedFiles: moved });
+  // The PR's own change in a file: the diff from where the branch left the base to the branch tip, as it was
+  // at the review and as it is now. A file the base also changed is excused only if that change is the same.
+  const netDiff = (from, to, file) => {
+    const r = common.git(dir, ['-c', 'core.quotePath=false', 'diff', '--unified=0', from, to, '--', file]);
+    if (r.status !== 0) throw new Error('git diff failed for ' + file);
+    return review.netDiffSignature(r.stdout);
+  };
+  const sameNetDiff = (file) => {
+    const then = common.git(dir, ['merge-base', rv.head, 'origin/' + cfg.baseBranch]);
+    const now = common.git(dir, ['merge-base', 'HEAD', 'origin/' + cfg.baseBranch]);
+    if (then.status !== 0 || now.status !== 0) return false;
+    return netDiff(then.stdout.trim(), rv.head, file) === netDiff(now.stdout.trim(), 'HEAD', file);
+  };
+  const g = review.gateReviewOk(text, { headIsDescendant: desc, filesSinceReview: since, baseMovedFiles: moved, sameNetDiff });
   const codeChanged = since.some((file) => !review.normPath(file).startsWith('reviews/'));
   return Object.assign(g, { verdict: rv.verdict, stale: !desc || codeChanged });
 }
@@ -646,7 +659,7 @@ function waitForChecks(cfg, forge, n, head, dir, testedBase) {
   }
 }
 
-module.exports = { deliver, deliveryLockFile, deliverEnv, needRetest, decideGate, isDocsOnly, dirtyFiles, inWindow, checkHealth, shellQuote, dependencyChanges };
+module.exports = { deliver, reviewGate, deliveryLockFile, deliverEnv, needRetest, decideGate, isDocsOnly, dirtyFiles, inWindow, checkHealth, shellQuote, dependencyChanges };
 
 if (require.main === module) {
   deliver(process.argv.slice(2)).then((code) => process.exit(code), (e) => {

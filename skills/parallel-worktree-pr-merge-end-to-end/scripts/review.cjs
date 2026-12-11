@@ -95,15 +95,33 @@ function parseReviewFile(text) {
 //   headIsDescendant : REVIEWED-HEAD is an ancestor of (or equal to) the current head
 //   filesSinceReview : files changed between REVIEWED-HEAD and the current head
 //   baseMovedFiles   : files changed on the base branch since the review (merged in, not our code)
+//   sameNetDiff      : optional, (file) => boolean. True when the PR's own net change in that file is the same
+//                      now as when it was reviewed. A file that the base also changed is excused only then, so a
+//                      merge that resolved a conflict by hand in a PR file asks for a new review. A throw or any
+//                      value other than true counts as changed (fail closed). Absent: every moved file is excused.
 function gateReviewOk(fileText, ctx) {
   const rv = parseReviewFile(fileText);
   if (!rv) return { ok: false, reason: 'review file missing or malformed' };
   if (rv.verdict !== 'APPROVE') return { ok: false, reason: 'review verdict is ' + rv.verdict };
   if (!ctx.headIsDescendant) return { ok: false, reason: 'reviewed head is not part of this branch' };
   const moved = new Set(ctx.baseMovedFiles.map(normPath));
-  const own = ctx.filesSinceReview.map(normPath).filter((f) => !f.startsWith('reviews/') && !moved.has(f));
+  const excused = (f) => {
+    if (!moved.has(f)) return false;
+    if (typeof ctx.sameNetDiff !== 'function') return true;
+    try { return ctx.sameNetDiff(f) === true; } catch (_) { return false; }
+  };
+  const own = ctx.filesSinceReview.map(normPath).filter((f) => !f.startsWith('reviews/') && !excused(f));
   if (own.length) return { ok: false, reason: 'code changed after the review: ' + own.slice(0, 5).join(', ') };
   return { ok: true, reason: 'approved' };
+}
+
+// PURE. What a diff changes, without where it sits: only the added and removed lines of a zero-context
+// diff, with headers and hunk positions dropped. Two diffs of one file with the same signature make the
+// same change even when the base moved the surrounding lines.
+function netDiffSignature(diffText) {
+  return String(diffText).split(/\r?\n/)
+    .filter((l) => (l.startsWith('+') || l.startsWith('-')) && !l.startsWith('+++') && !l.startsWith('---'))
+    .join('\n');
 }
 
 // PURE. Names of functions touched by a unified diff, to look for their callers.
@@ -511,7 +529,7 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
 module.exports = {
   engineErrorTail,
   globToRegExp, needsReview, engineAllowed, pickEngine, parseVerdict, formatReviewFile, parseReviewFile,
-  gateReviewOk, extractSymbols, buildPrompt, engineCommand, listChanged, normPath, commitLeftovers, submodulePaths,
+  gateReviewOk, netDiffSignature, extractSymbols, buildPrompt, engineCommand, listChanged, normPath, commitLeftovers, submodulePaths,
   codexSeats, runAcrossSeats, readQuota, lastRateLimits, codexSeatsQuota, seatExhausted, orderSeatsByRoom,
 };
 
