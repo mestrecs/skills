@@ -74,6 +74,12 @@ test('gateReviewOk: approved review only opens the gate for the code it saw', ()
   assert.strictEqual(r.gateReviewOk(file, Object.assign({}, ok, { filesSinceReview: ['src/a.js'] })).ok, false, 'code changed after review');
   assert.strictEqual(r.gateReviewOk(file, Object.assign({}, ok, { filesSinceReview: ['src/a.js'], baseMovedFiles: ['src/a.js'] })).ok, true, 'came from the base branch, not from us');
   assert.strictEqual(r.gateReviewOk(file, Object.assign({}, ok, { headIsDescendant: false })).ok, false);
+  const moved = Object.assign({}, ok, { filesSinceReview: ['src/a.js'], baseMovedFiles: ['src/a.js'] });
+  assert.strictEqual(r.gateReviewOk(file, Object.assign({}, moved, { sameNetDiff: () => true })).ok, true, 'base moved, our change is the same');
+  assert.strictEqual(r.gateReviewOk(file, Object.assign({}, moved, { sameNetDiff: () => false })).ok, false, 'base moved and our change differs');
+  assert.strictEqual(r.gateReviewOk(file, Object.assign({}, moved, { sameNetDiff: () => { throw new Error('x'); } })).ok, false, 'fail closed');
+  assert.strictEqual(r.gateReviewOk(file, Object.assign({}, moved, { sameNetDiff: () => undefined })).ok, false, 'only true excuses');
+  assert.strictEqual(r.gateReviewOk(file, Object.assign({}, ok, { filesSinceReview: ['src/a.js'], sameNetDiff: () => true })).ok, false, 'not moved: still ours');
   assert.strictEqual(r.gateReviewOk('VERDICT: BLOCK\nREVIEWED-HEAD: abcdef1\n', ok).ok, false);
   assert.strictEqual(r.gateReviewOk('garbage', ok).ok, false);
 });
@@ -96,4 +102,13 @@ test('engineCommand: prompt goes through stdin, no shell-sensitive values', () =
   assert.ok(cx.includes('workspace-write'));
   assert.ok(r.engineCommand('gemini', { model: 'g1' }).args.includes('-p'));
   assert.throws(() => r.engineCommand('skynet', {}));
+});
+
+test('netDiffSignature: keeps only added and removed lines, not headers or positions', () => {
+  const a = 'diff --git a/x b/x\nindex 111..222 100644\n--- a/x\n+++ b/x\n@@ -3,0 +4,2 @@\n+one\n+two\n-old\n';
+  const b = 'diff --git a/x b/x\nindex 333..444 100644\n--- a/x\n+++ b/x\n@@ -9,0 +12,2 @@ ctx\n+one\n+two\n-old\n';
+  assert.strictEqual(r.netDiffSignature(a), r.netDiffSignature(b));
+  assert.notStrictEqual(r.netDiffSignature(a), r.netDiffSignature(a.replace('+two', '+three')));
+  assert.strictEqual(r.netDiffSignature(''), '');
+  assert.strictEqual(r.netDiffSignature('--- a/x\n+++ b/x\n@@ -1 +1 @@\n--- sql comment\n+++ added plus'), '--- sql comment\n+++ added plus', 'content that looks like a header is kept');
 });
