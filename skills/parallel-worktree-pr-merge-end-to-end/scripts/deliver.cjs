@@ -5,8 +5,9 @@
 //   Without --body (or with --body auto) the delivery writes the PR text itself (pr-body.cjs).
 // Exit codes: 0 done | 1 merged, but a post-merge step failed | 2 usage/config error
 //             3 review missing or blocked | 4 gate refused | 5 conflict with base
-//             6 tests red | 7 another delivery holds the merge lock
+//             6 tests red | 7 another delivery holds the merge lock, or is already delivering the same branch
 const fs = require('fs');
+const { createHash } = require('crypto');
 const path = require('path');
 const common = require('./common.cjs');
 const { loadConfig, repoRoot, mainRoot } = require('./config.cjs');
@@ -250,6 +251,28 @@ function acquireMergeLock(cfg, forge, maxWaitMs) {
   return file;
 }
 
+// One lock per repository + branch: a second delivery of the same branch stops at once instead of running the suite twice.
+function deliveryLockFile(repo, branch) {
+  const key = createHash('sha256').update(String(repo) + '\0' + String(branch)).digest('hex').slice(0, 24);
+  return path.join(common.parallelHome(), 'delivery-' + key + '.lock');
+}
+
+// Returns the lock file, or null when the branch cannot be delivered anyway (the delivery reports that itself).
+function acquireBranchLock(cfg, dir) {
+  const branch = common.git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim();
+  if (!branch || branch === 'HEAD' || branch === cfg.baseBranch) return null;
+  const file = deliveryLockFile(cfg.repo, branch);
+  if (!common.tryCreateLock(file, { repo: cfg.repo, branch }, 0)) {
+    let pid = '?';
+    try { pid = JSON.parse(fs.readFileSync(file, 'utf8')).pid; } catch (_) { /* lock vanished or unreadable */ }
+    throw new Stop(7, 'another delivery of ' + branch + ' is running (pid ' + pid + '); wait for it');
+  }
+  // process.exit, Ctrl+C and kill all end in an 'exit' event; releaseLock only removes a lock this process owns
+  process.on('exit', () => common.releaseLock(file));
+  for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(128 + (sig === 'SIGINT' ? 2 : 15)));
+  return file;
+}
+
 // The environment a project command (mergeGate, deploy.command) receives about this delivery.
 function deliverEnv(cfg, { pr, branch, head, mergeSha }) {
   const env = { DELIVER_PR: String(pr || ''), DELIVER_BRANCH: branch || '', DELIVER_BASE: cfg.baseBranch || '', DELIVER_REPO: cfg.repo || '' };
@@ -311,6 +334,7 @@ async function deliver(argv, readConfig = loadConfig) {
     body = !flags.body || flags.body === 'auto' ? null : fs.readFileSync(flags.body === '-' ? 0 : path.resolve(flags.body), 'utf8');
     cfg = readConfig(repoRoot(dir));
   } catch (e) { throw new Stop(2, e.message); }
+  const branchLock = acquireBranchLock(cfg, dir);
   const record = { event: 'delivery', repo: cfg.repo, stagesMs: {} };
   const started = performance.now();
   try {
@@ -325,6 +349,7 @@ async function deliver(argv, readConfig = loadConfig) {
     if (!record.head) record.head = common.git(dir, ['rev-parse', 'HEAD']).stdout.trim() || undefined;
     record.totalMs = Math.round(performance.now() - started);
     common.appendLog(path.join(common.parallelHome(), 'queue.jsonl'), record);
+    if (branchLock) common.releaseLock(branchLock);
   }
 }
 
@@ -621,7 +646,7 @@ function waitForChecks(cfg, forge, n, head, dir, testedBase) {
   }
 }
 
-module.exports = { deliver, deliverEnv, needRetest, decideGate, isDocsOnly, dirtyFiles, inWindow, checkHealth, shellQuote, dependencyChanges };
+module.exports = { deliver, deliveryLockFile, deliverEnv, needRetest, decideGate, isDocsOnly, dirtyFiles, inWindow, checkHealth, shellQuote, dependencyChanges };
 
 if (require.main === module) {
   deliver(process.argv.slice(2)).then((code) => process.exit(code), (e) => {
