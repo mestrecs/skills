@@ -183,7 +183,9 @@ function resolveConflict({ dir, base, cfg, record, files, maxWaitMs }) {
   const pointers = conflictedSubmodules(dir);
   if (pointers.length) return fail('a submodule pointer is in conflict (' + pointers.slice(0, 3).join(', ') + '); pick its commit by hand');
 
-  if (sync.mergiraf !== false && mergirafAvailable()) {
+  const hasMergiraf = sync.mergiraf !== false && mergirafAvailable();
+  if (sync.mergiraf !== false && !hasMergiraf) say('Mergiraf is not installed, so the conflict goes straight to the engine (install it: references/setup.md, Finish)');
+  if (hasMergiraf) {
     say(files.length + ' file(s) in conflict with ' + base + ': trying Mergiraf');
     common.git(dir, ['merge', '--abort']);
     const started = Date.now();

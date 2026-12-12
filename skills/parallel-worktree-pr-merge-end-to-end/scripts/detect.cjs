@@ -78,6 +78,8 @@ function detect(cwd) {
     const inst = installed(name);
     out.engines[name] = { installed: inst, authed: inst && loginFolderExists(logins[name]) };
   }
+  // Optional: resolves many merge conflicts with the base before the review engine is asked (sync.mergiraf).
+  out.mergiraf = { installed: installed('mergiraf') };
   return out;
 }
 

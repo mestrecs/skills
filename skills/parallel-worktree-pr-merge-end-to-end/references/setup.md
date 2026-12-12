@@ -10,6 +10,7 @@ Run this setup when `.parallel-pr.json` is missing at the repo root. Existing pr
 { forge, repo, baseBranch, testCommand, os,
   gh or glab: { installed, authed, error? },
   engines: { claude, codex, gemini: { installed, authed } },
+  mergiraf: { installed },
   deployHints: [ ... ] }
 ```
 
@@ -64,6 +65,7 @@ If review is required for critical paths, also ask for the glob list (migrations
 1. Write `.parallel-pr.json` at the repo root and validate it with `node scripts/config.cjs --validate <repo-root>/.parallel-pr.json`.
 2. **Install the git guard for the detected tools.** Use `node scripts/config.cjs --install-guard --tools <comma-separated-installed-CLIs>`. Include each Claude, Codex and Gemini CLI whose detection result has `installed: true`, regardless of reviewer selection. Skip when none were detected. The installer merges the project hooks and preserves unrelated settings. Codex users review and trust the hook in `/hooks`. See [Git guard](guard.md).
 3. Show the engines, review rule, deploy mode, slots and guard installation result in one screen. Ask the person to commit `.parallel-pr.json`.
+4. **Mergiraf (optional).** When `mergiraf.installed` is false, say in one line that a conflict with the base then goes straight to the review engine, and that installing [Mergiraf](https://mergiraf.org/installation.html) lets the delivery settle many conflicts itself in under a second, with no engine call. It is one binary on the PATH: `cargo install --locked mergiraf`, or a prebuilt binary from its [releases page](https://codeberg.org/mergiraf/mergiraf/releases), or the system package manager where it is packaged. Nothing to configure: the delivery passes it to git for that one merge only.
 
 ## How to ask, per tool
 
