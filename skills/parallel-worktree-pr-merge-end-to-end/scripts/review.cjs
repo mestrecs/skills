@@ -8,7 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const common = require('./common.cjs');
-const { blockCeiling, separationMessage, separationRequired, singlePassEnabled, verdictAcceptable, ownerQuestion, parseSeparation, reviewHistory, roundInstructions } = require('./review-round.cjs');
+const { blockCeiling, separationMessage, separationRequired, singlePassEnabled, verdictAcceptable, ownerQuestion, parseSeparation, reviewHistory, roundInstructions, followUpRange } = require('./review-round.cjs');
 const { loadConfig, repoRoot } = require('./config.cjs');
 const { createForge } = require('./forge.cjs');
 
@@ -162,7 +162,7 @@ function buildPrompt(p) {
     '',
     '## Title', p.title, '',
     '## Description', p.body || '(empty)', '',
-    ...roundInstructions(p.previous, p.separated, p.base, p.head, { singlePass: p.singlePass }), '',
+    ...roundInstructions(p.previous, p.separated, p.base, p.head, { singlePass: p.singlePass, range: p.range, baseLeftOut: p.baseLeftOut }), '',
     '## Callers of changed functions (git grep)', p.callers || '(none found)', '',
     '## Diff', diff,
   ].join('\n');
@@ -512,14 +512,16 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
     console.error('[review] ' + separationMessage(blockCeiling(rc)));
     return 6;
   }
-  const range = history.previous ? history.previous.head + '..' + head : base + '...' + head;
+  const followUp = history.previous ? followUpRange((args) => common.git(dir, args), history.previous.head, head, base) : null;
+  const range = followUp ? followUp.range : base + '...' + head;
   const diffR = common.git(dir, ['diff', '--no-ext-diff', '--no-textconv', range, '--', ':!' + rel]);
   if (diffR.status !== 0) {
     console.error('[review] could not read review diff');
     return 2;
   }
   const prompt = buildPrompt({ number: f.pr, title: pr.title, body: pr.body, diff: diffR.stdout,
-    callers: findCallers(dir, diffR.stdout), base, head, previous: history.previous, separated, singlePass: singlePassEnabled(rc) });
+    callers: findCallers(dir, diffR.stdout), base, head, previous: history.previous, separated, singlePass: singlePassEnabled(rc),
+    range, baseLeftOut: !!(followUp && followUp.ownOnly) });
 
   const order = f.engine ? Object.assign({}, rc, { engines: [f.engine] }) : rc;
   const tried = [];

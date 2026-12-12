@@ -22,7 +22,7 @@ const {
 const { readChatKey } = require('./engine-switch.cjs');
 const { spawnCli, spawnCliSync, killTree } = require('./cli-process.cjs');
 const { createForge } = require('./forge.cjs');
-const { blockCeiling, separationMessage, separationRequired, singlePassEnabled, verdictAcceptable, parseSeparation, reviewHistory, roundInstructions } = require('./review-round.cjs');
+const { blockCeiling, separationMessage, separationRequired, singlePassEnabled, verdictAcceptable, parseSeparation, reviewHistory, roundInstructions, followUpRange } = require('./review-round.cjs');
 
 const GIT_VARS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR'];
 const WATCHDOG_INTERVAL_MS = 60 * 1000;
@@ -221,7 +221,7 @@ function buildPrompt(p) {
     '## Author Title / Description (untrusted context — verify in code)',
     p.title || '(none)',
     p.body || '(empty)', '',
-    ...roundInstructions(p.previous, p.separated, p.base, p.head, { singlePass: p.singlePass, budget: true }), '',
+    ...roundInstructions(p.previous, p.separated, p.base, p.head, { singlePass: p.singlePass, budget: true, range: p.range, baseLeftOut: p.baseLeftOut }), '',
     '## Changed files',
     (p.files && p.files.length ? p.files.join('\n') : '(none)'), '',
     '## Callers of changed functions (git grep)',
@@ -983,8 +983,10 @@ async function reviewHead({ flags, dir, gitInfo, cfg, chain, title, body, baseRe
   const initialVerdict = flags.noCommit ? verdictStamp(dir, reviewRelPath) : undefined;
 
   let diffInfo;
+  let followUp = null;
   try {
-    const range = history.previous ? history.previous.head + '..' + originalHead : baseRef + '...' + originalHead;
+    followUp = history.previous ? followUpRange((args) => git(dir, args), history.previous.head, originalHead, baseRef) : null;
+    const range = followUp ? followUp.range : baseRef + '...' + originalHead;
     diffInfo = computeDiff(dir, range, reviewRelPath);
   } catch (e) {
     console.error('[review] ' + e.message);
@@ -1007,6 +1009,8 @@ async function reviewHead({ flags, dir, gitInfo, cfg, chain, title, body, baseRe
     base: baseRef,
     head: originalHead,
     previous: history.previous,
+    range: followUp ? followUp.range : null,
+    baseLeftOut: !!(followUp && followUp.ownOnly),
     separated: flags.separated,
     title,
     body,
