@@ -99,6 +99,9 @@ function parseReviewFile(text) {
 //                      now as when it was reviewed. A file that the base also changed is excused only then, so a
 //                      merge that resolved a conflict by hand in a PR file asks for a new review. A throw or any
 //                      value other than true counts as changed (fail closed). Absent: every moved file is excused.
+//   conflictResolved : optional, (file) => boolean. True when a merge since the review resolved a conflict in that
+//                      file, by hand or automatically; such a file is never excused. A throw or any value other
+//                      than false counts as resolved (fail closed).
 function gateReviewOk(fileText, ctx) {
   const rv = parseReviewFile(fileText);
   if (!rv) return { ok: false, reason: 'review file missing or malformed' };
@@ -107,6 +110,11 @@ function gateReviewOk(fileText, ctx) {
   const moved = new Set(ctx.baseMovedFiles.map(normPath));
   const excused = (f) => {
     if (!moved.has(f)) return false;
+    // A merge that resolved a conflict in this file (automatically or by hand) is never excused, however the net
+    // change looks: where the PR's lines landed is part of what a reviewer has to see. Fail closed.
+    if (typeof ctx.conflictResolved === 'function') {
+      try { if (ctx.conflictResolved(f) !== false) return false; } catch (_) { return false; }
+    }
     if (typeof ctx.sameNetDiff !== 'function') return true;
     try { return ctx.sameNetDiff(f) === true; } catch (_) { return false; }
   };
@@ -460,6 +468,41 @@ function runRepair({ engine, engCfg, dir, seat, prompt, slotsDir, slots, pr, max
   }
 }
 
+// One run of the configured review engines for work that edits files and gives no verdict (a merge conflict to
+// resolve). Same rules as the review: engines in the configured order, the quota check, a review slot, the Codex seat
+// with the most room first. A seat or engine that fails without touching the worktree hands over to the next; one that
+// failed after editing stops the rotation, so two engines never write over each other. Returns
+// { ok, engine, seat, error } and never throws; the caller checks what the engine left.
+function runEngineEdit({ cfg, dir, prompt, maxWaitMs, pr }) {
+  const rc = cfg.review;
+  const tried = [];
+  const snapshot = () => common.git(dir, ['status', '--porcelain']).stdout;
+  const before = snapshot();
+  let lastError = 'no review engine available';
+  for (;;) {
+    const available = {};
+    const quotas = {};
+    for (const n of rc.engines) {
+      if (tried.includes(n)) continue;
+      available[n] = common.engineRun(n, ['--version'], { timeout: 20000 }).status === 0;
+      quotas[n] = readQuota(n);
+    }
+    const pick = pickEngine(rc, available, quotas, tried);
+    if (!pick) return { ok: false, engine: null, seat: null, error: lastError + ' (tried: ' + (tried.join(', ') || 'none') + ')' };
+    const slotsDir = path.join(common.parallelHome(), 'review-slots', pick.engine);
+    const slots = pick.solo ? 1 : rc.maxParallel;
+    const seats = pick.engine === 'codex' ? orderSeatsByRoom(codexSeats(), (s) => newestSessionReading(s.home, Date.now())) : [];
+    for (const seat of seats.length ? seats : [null]) {
+      console.error('[review] running ' + pick.engine + (seat ? ' (codex seat ' + seat.name + ')' : '') + ' on the merge');
+      const res = runRepair({ engine: pick.engine, engCfg: rc[pick.engine], dir, seat, prompt, slotsDir, slots, pr, maxWaitMs });
+      if (res.status === 0) return { ok: true, engine: pick.engine, seat, error: null };
+      lastError = pick.engine + ' exit ' + res.status + ': ' + engineErrorTail(res);
+      if (snapshot() !== before) return { ok: false, engine: pick.engine, seat, error: lastError };
+    }
+    tried.push(pick.engine);
+  }
+}
+
 function main(argv) {
   let parsed;
   let separated;
@@ -650,6 +693,7 @@ module.exports = {
   globToRegExp, needsReview, engineAllowed, pickEngine, parseVerdict, formatReviewFile, parseReviewFile,
   gateReviewOk, netDiffSignature, extractSymbols, buildPrompt, engineCommand, listChanged, normPath, commitLeftovers, submodulePaths, cleanCheckOutput, pushRefusedByLocalHook, repairAttempts, repairPrompt,
   codexSeats, runAcrossSeats, readQuota, lastRateLimits, codexSeatsQuota, seatExhausted, orderSeatsByRoom,
+  runRepair, runEngineEdit, untrackedFiles,
 };
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
