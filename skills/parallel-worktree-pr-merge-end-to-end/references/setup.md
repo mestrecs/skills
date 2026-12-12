@@ -10,6 +10,7 @@ Run this setup when `.parallel-pr.json` is missing at the repo root. Existing pr
 { forge, repo, baseBranch, testCommand, os,
   gh or glab: { installed, authed, error? },
   engines: { claude, codex, gemini: { installed, authed } },
+  mergiraf: { installed },
   deployHints: [ ... ] }
 ```
 
@@ -64,6 +65,7 @@ If review is required for critical paths, also ask for the glob list (migrations
 1. Write `.parallel-pr.json` at the repo root and validate it with `node scripts/config.cjs --validate <repo-root>/.parallel-pr.json`.
 2. **Install the git guard for the detected tools.** Use `node scripts/config.cjs --install-guard --tools <comma-separated-installed-CLIs>`. Include each Claude, Codex and Gemini CLI whose detection result has `installed: true`, regardless of reviewer selection. Skip when none were detected. The installer merges the project hooks and preserves unrelated settings. Codex users review and trust the hook in `/hooks`. See [Git guard](guard.md).
 3. Show the engines, review rule, deploy mode, slots and guard installation result in one screen. Ask the person to commit `.parallel-pr.json`.
+4. **Install Mergiraf.** When `mergiraf.installed` is false, tell the person in one line, without asking: "Installing Mergiraf (free, open source, about 7 MB) so deliveries settle most merge conflicts themselves in under a second." Then run `node scripts/mergiraf-install.cjs`: it downloads the official release for this machine, checks its pinned SHA-256 and puts it in `~/.parallel-pr/bin`, which the delivery looks in first (nothing on the PATH or in git config changes). Show its one-line result. Exit 2 means no build for this machine and is fine: conflicts then go to the review engine. If the person says no, set `sync.mergiraf` to `false`.
 
 ## How to ask, per tool
 
