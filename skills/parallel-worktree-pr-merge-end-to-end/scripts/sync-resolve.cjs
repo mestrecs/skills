@@ -10,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const common = require('./common.cjs');
 const review = require('./review.cjs');
+const mergirafInstall = require('./mergiraf-install.cjs');
 
 const MARKER_LINES = [/^<<<<<<< /, /^=======$/, /^>>>>>>> /, /^\|\|\|\|\|\|\| /];
 
@@ -135,11 +136,14 @@ function finishMerge(dir, files, untrackedBefore, indexBefore) {
 
 // ---------- Mergiraf ----------
 
-// How to call Mergiraf: the stub of the tests (PARALLEL_PR_BIN_MERGIRAF, a node script) or the binary on the PATH.
+// How to call Mergiraf: the stub of the tests (PARALLEL_PR_BIN_MERGIRAF, a node script), the copy that
+// mergiraf-install.cjs put in <PARALLEL_PR_HOME>/bin, or the binary on the PATH.
 function mergirafCommand() {
   const stub = process.env.PARALLEL_PR_BIN_MERGIRAF;
   const q = (s) => "'" + String(s).replace(/\\/g, '/').replace(/'/g, "'\\''") + "'";
   if (stub) return { cmd: process.execPath, args: [stub], driver: q(process.execPath) + ' ' + q(stub) };
+  const own = mergirafInstall.binPath();
+  if (fs.existsSync(own)) return { cmd: own, args: [], driver: q(own) };
   return { cmd: 'mergiraf', args: [], driver: 'mergiraf' };
 }
 
@@ -184,7 +188,7 @@ function resolveConflict({ dir, base, cfg, record, files, maxWaitMs }) {
   if (pointers.length) return fail('a submodule pointer is in conflict (' + pointers.slice(0, 3).join(', ') + '); pick its commit by hand');
 
   const hasMergiraf = sync.mergiraf !== false && mergirafAvailable();
-  if (sync.mergiraf !== false && !hasMergiraf) say('Mergiraf is not installed, so the conflict goes straight to the engine (install it: references/setup.md, Finish)');
+  if (sync.mergiraf !== false && !hasMergiraf) say('Mergiraf is not installed, so the conflict goes straight to the engine (install it once: node scripts/mergiraf-install.cjs)');
   if (hasMergiraf) {
     say(files.length + ' file(s) in conflict with ' + base + ': trying Mergiraf');
     common.git(dir, ['merge', '--abort']);
@@ -222,4 +226,4 @@ function resolveConflict({ dir, base, cfg, record, files, maxWaitMs }) {
   return { ok: true };
 }
 
-module.exports = { autoResolveEnabled, markerCount, mergirafGitArgs, enginePrompt, resolveConflict, unmergedFiles, mergeInProgress, mergirafAvailable };
+module.exports = { autoResolveEnabled, markerCount, mergirafGitArgs, enginePrompt, resolveConflict, unmergedFiles, mergeInProgress, mergirafAvailable, mergirafCommand };
