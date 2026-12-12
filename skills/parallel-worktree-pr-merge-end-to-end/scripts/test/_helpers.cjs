@@ -145,4 +145,4 @@ function ghState(w) {
   return fs.existsSync(w.state) ? JSON.parse(fs.readFileSync(w.state, 'utf8')) : { prs: [], calls: [] };
 }
 
-module.exports = { SCRIPTS, git, tmpDir, makeWorld, node, newTask, deliver, mainSha, runs, originFiles, ghState };
+module.exports = { SCRIPTS, git, tmpDir, testEnv, GIT_ENV, makeWorld, node, newTask, deliver, mainSha, runs, originFiles, ghState };

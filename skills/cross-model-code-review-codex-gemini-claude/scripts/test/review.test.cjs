@@ -103,6 +103,44 @@ console.log(JSON.stringify({result: 'F1 P1 billing.js:1 duplicate charge on retr
   assert.match(fs.readFileSync(capture, 'utf8'), /Verify in the diff[\s\S]+disabled optional path/);
 });
 
+test('follow-up review after the base was merged in: the prompt leaves out the base commits', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'es-review-followup-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const { repo } = makeTempRepoWithBranch(tmp);
+  const home = path.join(tmp, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ review: { singlePass: false, blockCeiling: 5 } }));
+  const capture = path.join(tmp, 'prompt.txt');
+  const engine = path.join(tmp, 'reviewer.cjs');
+  fs.writeFileSync(engine, `
+const fs = require('fs');
+if (process.argv.includes('--version')) process.exit(0);
+fs.writeFileSync(process.env.FAKE_PROMPT, fs.readFileSync(0));
+console.log(JSON.stringify({result: 'F1 P1 billing.js:1 rounding\\nVERDICT: BLOCK'}));
+`);
+  const run = () => cp.spawnSync(process.execPath, [REVIEW_SCRIPT, '--base', 'main', '--dir', repo, '--engine', 'claude'], {
+    encoding: 'utf8', env: { ...process.env, ENGINE_SWITCH_HOME: home, ENGINE_SWITCH_BIN_CLAUDE: engine, FAKE_PROMPT: capture },
+  });
+  const first = run();
+  assert.equal(first.status, 0, first.stderr);
+
+  git(repo, ['checkout', 'main']);
+  fs.writeFileSync(path.join(repo, 'others.js'), Array.from({ length: 300 }, (_, i) => 'const theirs' + i + ' = ' + i + ';').join('\n') + '\n');
+  git(repo, ['add', 'others.js']);
+  git(repo, ['commit', '-m', 'another pull request lands']);
+  git(repo, ['checkout', 'feat/billing']);
+  git(repo, ['merge', '--no-edit', 'main']);
+  fs.writeFileSync(path.join(repo, 'billing.js'), 'function chargeTotal(a, b) { return Math.round(a + b); }\nmodule.exports = { chargeTotal };\n');
+  git(repo, ['commit', '-am', 'round the total']);
+
+  const second = run();
+  assert.equal(second.status, 0, second.stderr);
+  const prompt = fs.readFileSync(capture, 'utf8');
+  assert.match(prompt, /Math\.round/);
+  assert.doesNotMatch(prompt, /theirs1 = 1/, 'the base change is not in the follow-up diff');
+  assert.match(prompt, /left out of this diff/);
+});
+
 test('buildEngineChain orders preferred first, claude goes straight to claude, respects override', () => {
   const enabled = ['codex', 'gemini', 'claude'];
   const order = ['codex', 'gemini', 'claude'];
