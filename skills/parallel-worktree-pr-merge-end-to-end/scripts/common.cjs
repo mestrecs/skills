@@ -214,6 +214,25 @@ function tryAcquireSlot(dir, max, meta, stuckMs) {
   return null;
 }
 
+// PURE. Did a LOCAL hook refuse the push (a pre-push suite, a guard)? Positive evidence only: Git's "failed to push
+// some refs" with no ref line from the remote (" ! [rejected]", " ! [remote rejected]") and no "fatal:" (network,
+// authentication, missing remote). A Git that prints these messages in another language is never classified.
+function pushRefusedByLocalHook(output) {
+  const t = String(output || '');
+  return /failed to push some refs/.test(t) && !/^\s*!\s*\[/m.test(t) && !/^fatal:/m.test(t)
+    && !/Permission denied|Could not read from remote|unable to access|Connection (refused|reset|timed out)|Operation timed out/i.test(t);
+}
+
+// PURE. One line that says WHO refused the push, to put before the hook's own output (a bare "failed to push some refs"
+// hid a red pre-push for a whole day: the cause was in the lines above it, or on stdout).
+function pushFailureCause(output) {
+  const t = String(output || '');
+  if (pushRefusedByLocalHook(t)) return 'the LOCAL pre-push hook refused the push, not the remote: the reason is in the hook output below (fix it, then deliver again)';
+  if (/^\s*!\s*\[(remote )?rejected\]/m.test(t)) return 'the REMOTE refused the push (see the rejected line below)';
+  if (/^fatal:|Permission denied|Could not read from remote|unable to access|Connection (refused|reset|timed out)|Operation timed out/im.test(t)) return 'the push did not reach the remote (network or authentication)';
+  return 'cause not recognized: read the whole output below';
+}
+
 function tail(text, n) {
   return String(text).split(/\r?\n/).slice(-n).join('\n');
 }
@@ -238,5 +257,5 @@ function parseFlags(argv, spec) {
 
 module.exports = {
   cleanEnv, run, git, gitOut, gh, engineRun, assertSafeArg, parallelHome, sleepSync, nowIso, appendLog,
-  pidAlive, isStaleLock, tryCreateLock, releaseLock, tryAcquireSlot, tail, parseFlags,
+  pidAlive, isStaleLock, pushRefusedByLocalHook, pushFailureCause, tryCreateLock, releaseLock, tryAcquireSlot, tail, parseFlags,
 };

@@ -374,6 +374,8 @@ function commitLeftovers(dir, ignore) {
   for (const entry of st.stdout.split('\0').filter(Boolean)) {
     const f = entry.slice(3);
     if (subs.has(f)) continue;
+    // .review-* = the reviewer's own scratch folders (a database copy, 16 MB, rode along in a PR): never part of a fix
+    if (/^\.review-/.test(f)) continue;
     if (!ignore.some((i) => f === i || f.startsWith(i + '/'))) files.push(f);
   }
   if (!files.length) return false;
@@ -408,11 +410,7 @@ function cleanCheckOutput(text) {
 // Git's "failed to push some refs" with no ref line from the remote (" ! [rejected]", " ! [remote rejected]") and no
 // "fatal:" (network, authentication, missing remote). A Git that prints these messages in another language is never
 // repaired: no evidence, no repair (the hook's own environment is left alone).
-function pushRefusedByLocalHook(stderr) {
-  const t = String(stderr || '');
-  return /failed to push some refs/.test(t) && !/^\s*!\s*\[/m.test(t) && !/^fatal:/m.test(t)
-    && !/Permission denied|Could not read from remote|unable to access|Connection (refused|reset|timed out)|Operation timed out/i.test(t);
-}
+const pushRefusedByLocalHook = common.pushRefusedByLocalHook;
 
 // How many times the reviewer may fix its own edits after the repository's checks reject them. Default 2.
 function repairAttempts(rc) {
@@ -672,7 +670,7 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
       const reviewCommit = common.gitOut(dir, ['rev-parse', 'HEAD']);
       const push = common.git(dir, ['push', 'origin', 'HEAD:refs/heads/' + pr.headBranch]);
       if (push.status === 0) break;
-      const output = cleanCheckOutput(push.stderr);
+      const output = cleanCheckOutput(String(push.stderr || '') + '\n' + String(push.stdout || ''));
       // A local hook refused the push of edits the reviewer made: take the report commit back and put the report file
       // back as it was (it is written again for the repaired head), so the engine cannot commit the old report.
       if (repairsUsed < repairsAllowed && pushRefusedByLocalHook(push.stderr) && reviewedHead !== head
@@ -680,7 +678,7 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
         repair('push hook', output);
         continue;
       }
-      console.error('[review] could not push the review: ' + output);
+      console.error('[review] could not push the review: ' + common.pushFailureCause(output) + '\n' + output);
       return 3;
     }
     console.error('[review] ' + verdict + ' by ' + pick.engine + ' -> ' + rel + (repairsUsed ? ' (after ' + repairsUsed + ' repair(s) of the reviewer\'s edits)' : ''));
