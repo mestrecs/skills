@@ -88,7 +88,7 @@ If review is required for critical paths, also ask for the glob list (migrations
 | `worktreeDir` | Where worktrees live; `<repo>` expands to the repo name. |
 | `linkDependencies` | Folders linked into each worktree (junction or symlink). List them in `.gitignore` without a trailing slash (`node_modules`, not `node_modules/`). |
 | `testCommand` | The full suite as one command string, a list of command strings, or null. Delivery runs every listed command within one queue slot and prints all command failures together with the full log path under `~/.parallel-pr/suite-logs/`. |
-| `quickCheckCommand` | A fast check before the suite and push, or null. |
+| `quickCheckCommand` | A fast check before the suite and push, or null. It runs again on the head the reviewer left (when the review added commits), before the suite and the push. |
 | `guard.rules` | `basePush`, `noVerify`, `manualPrMerge`, `mainCheckout` and `sharedDependencies`. All default to `true`. Set any one to `false` to disable it. See [Git guard](guard.md). |
 | `parallel.suiteSlots` | Suites at once on this machine. `stuckSuiteMinutes`: a slot older than this is stale. `minFreeMemoryGB`: do not start below this. |
 | `review.requiredFor` | `always`, `critical` or `never`. |

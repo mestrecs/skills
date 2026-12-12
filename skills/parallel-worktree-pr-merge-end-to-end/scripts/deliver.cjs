@@ -207,7 +207,7 @@ function runCommands(dir, commands) {
 function pushBranch(dir, branch) {
   const p = common.git(dir, ['push', '-u', 'origin', branch]);
   // A pre-push hook often writes its reason to stdout: show both, or the refusal arrives without a cause.
-  if (p.status !== 0) throw new Stop(4, 'push refused: ' + common.tail((p.stdout || '') + '\n' + (p.stderr || ''), 40));
+  if (p.status !== 0) { const out = (p.stdout || '') + '\n' + (p.stderr || ''); throw new Stop(4, 'push refused: ' + common.pushFailureCause(out) + '\n' + common.tail(out, 60)); }
 }
 
 function ensurePr(forge, branch, title, body, previousHead) {
@@ -500,10 +500,16 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
   } catch (e) { throw new Stop(2, e.message); }
 
   // 2. quick check, tests, push
-  if (cfg.quickCheckCommand) {
+  // The quick check runs again below, after the review: the reviewer's commits are the ones that used to reach the
+  // pre-push hook unchecked (a new test outside the runner, a duplicated runner, a fence the fix tripped).
+  let quickCheckedHead = null;
+  const quickCheck = (when) => {
+    if (!cfg.quickCheckCommand) return;
     const q = time('quickCheck', () => common.run(cfg.quickCheckCommand, [], { cwd: dir, shell: true }));
-    if (q.status !== 0) { console.error(common.tail(q.stdout + q.stderr, 40)); throw new Stop(6, 'quick check failed'); }
-  }
+    if (q.status !== 0) { console.error(common.tail(q.stdout + q.stderr, 40)); throw new Stop(6, 'quick check failed' + (when ? ' ' + when : '')); }
+    quickCheckedHead = sha(dir, 'HEAD');
+  };
+  quickCheck('');
   const baseSha = () => sha(dir, 'origin/' + base);
   const snapshot = () => ({ head: sha(dir, 'HEAD'), base: baseSha() });
   const testHead = (failure) => {
@@ -585,6 +591,9 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
       if (!g.ok) throw new Stop(3, blockedMessage(dir, n, g.reason));
     }
   }
+
+  // 4a. the quick check again on the head the reviewer left, before the suite and the push spend minutes on it
+  if (cfg.quickCheckCommand && quickCheckedHead !== sha(dir, 'HEAD')) quickCheck('after the review commits');
 
   // 4b. the whole suite once, on the final head (the review may have added commits), before the merge
   if (focusedOnly) {
