@@ -178,7 +178,7 @@ function syncWithBase(dir, base, auto) {
   const files = syncResolve.unmergedFiles(dir);
   if (auto && files.length && syncResolve.autoResolveEnabled(auto.cfg)) {
     const r = syncResolve.resolveConflict({ dir, base, cfg: auto.cfg, record: auto.record, files, maxWaitMs: auto.maxWaitMs });
-    if (r.ok) return true;
+    if (r.ok) { delete auto.record.syncFailure; return true; }
     auto.record.syncFailure = r.reason;
     say('automatic resolution failed: ' + r.reason);
     return false;
@@ -255,12 +255,15 @@ function reviewGate(dir, cfg, n) {
     return netDiff(then.stdout.trim(), rv.head, file) === netDiff(now.stdout.trim(), 'HEAD', file);
   };
   // Files where a merge since the review resolved a conflict (the merge result differs from every parent). Computed once, on first use.
+  // A failure is remembered and thrown on every later call too: a half-built set must never excuse a file.
   let resolvedByMerge = null;
+  let resolvedError = null;
   const conflictResolved = (file) => {
-    if (!resolvedByMerge) {
+    if (resolvedError) throw resolvedError;
+    if (!resolvedByMerge) try {
       const merges = common.git(dir, ['log', '--merges', '--format=%H', rv.head + '..HEAD']);
       if (merges.status !== 0) throw new Error('git log failed');
-      resolvedByMerge = new Set();
+      const found = new Set();
       for (const m of merges.stdout.split(/\r?\n/).filter(Boolean)) {
         // Which files conflict when the two parents of this merge are merged again (Git 2.38 or newer)? Those are the
         // ones whose result somebody or something resolved. A file both sides changed in different places is not one.
@@ -269,8 +272,12 @@ function reviewGate(dir, cfg, n) {
         if (parents.length !== 2) throw new Error('merge ' + m + ' does not have two parents');
         const t = common.git(dir, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', parents[0], parents[1]]);
         if (t.status !== 0 && t.status !== 1) throw new Error('git merge-tree failed for ' + m + ': ' + t.stderr.trim());
-        if (t.status === 1) for (const f of t.stdout.split('\0').slice(1).filter(Boolean)) resolvedByMerge.add(review.normPath(f));
+        if (t.status === 1) for (const f of t.stdout.split('\0').slice(1).filter(Boolean)) found.add(review.normPath(f));
       }
+      resolvedByMerge = found;
+    } catch (e) {
+      resolvedError = e;
+      throw e;
     }
     return resolvedByMerge.has(review.normPath(file));
   };

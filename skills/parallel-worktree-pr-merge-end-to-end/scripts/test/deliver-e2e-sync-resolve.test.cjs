@@ -37,6 +37,7 @@ if (prompt.includes('You are resolving a git merge')) {
   }
   if (mode === 'other' || mode === 'staged') fs.writeFileSync('check.cjs', fs.readFileSync('check.cjs', 'utf8') + '// touched\\n');
   if (mode === 'staged') cp.execFileSync('git', ['add', 'check.cjs']);
+  if (mode === 'editfail') { for (const f of files) fs.writeFileSync(f, 'half done\\n'); process.exit(1); }
   if (mode === 'commit') { cp.execFileSync('git', ['add', '-A']); cp.execFileSync('git', ['commit', '--no-edit']); }
   console.log('Resolved.');
   process.exit(0);
@@ -362,4 +363,67 @@ test('review gate: a conflict resolved in a PR file is never excused, even when 
   const g = reviewGate(dir, { baseBranch: 'main' }, 7);
   assert.strictEqual(g.ok, false, 'a resolved conflict needs a new review');
   assert.match(g.reason, /secure\/key\.js/);
+});
+
+test('a conflicted submodule pointer stops at once: no Mergiraf, no engine, merge aborted', () => {
+  const os = require('os');
+  const cp = require('child_process');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-gitlink-'));
+  const saved = { home: process.env.PARALLEL_PR_HOME, claude: process.env.PARALLEL_PR_BIN_CLAUDE, mg: process.env.PARALLEL_PR_BIN_MERGIRAF, log: process.env.FAKE_LOG, mgLog: process.env.FAKE_MG_LOG };
+  try {
+    const g = (d, a) => cp.execFileSync('git', a, { cwd: d, encoding: 'utf8', env: h.testEnv({}) }).trim();
+    const origin = path.join(tmp, 'origin.git');
+    g(tmp, ['init', '-q', '--bare', '-b', 'main', origin]);
+    const dir = path.join(tmp, 'work');
+    g(tmp, ['clone', '-q', origin, dir]);
+    const pin = (d, sha, msg) => { g(d, ['update-index', '--add', '--cacheinfo', '160000,' + sha + ',lib']); g(d, ['commit', '-qm', msg]); };
+    pin(dir, '1'.repeat(40), 'base');
+    g(dir, ['push', '-q', 'origin', 'HEAD:main']);
+    g(dir, ['checkout', '-qb', 'feat']);
+    pin(dir, '2'.repeat(40), 'mine');
+    const other = path.join(tmp, 'other');
+    g(tmp, ['clone', '-q', origin, other]);
+    pin(other, '3'.repeat(40), 'theirs');
+    g(other, ['push', '-q', 'origin', 'HEAD:main']);
+    g(dir, ['fetch', '-q', 'origin', 'main']);
+    const pre = g(dir, ['rev-parse', 'HEAD']);
+    assert.notStrictEqual(cp.spawnSync('git', ['merge', '--no-edit', 'origin/main'], { cwd: dir, env: h.testEnv({}) }).status, 0, 'the pointers conflict');
+    process.env.PARALLEL_PR_HOME = path.join(tmp, 'home');
+    fs.mkdirSync(process.env.PARALLEL_PR_HOME);
+    const engine = path.join(tmp, 'engine.cjs');
+    fs.writeFileSync(engine, ENGINE);
+    process.env.PARALLEL_PR_BIN_CLAUDE = engine;
+    process.env.FAKE_LOG = path.join(tmp, 'engine-log.jsonl');
+    const mg = path.join(tmp, 'mergiraf.cjs');
+    fs.writeFileSync(mg, MERGIRAF);
+    process.env.PARALLEL_PR_BIN_MERGIRAF = mg;
+    process.env.FAKE_MG_LOG = path.join(tmp, 'mg-log.jsonl');
+    const cfg = mergeDeep(DEFAULTS, { repo: 't', review: { engines: ['claude'] } });
+    const r = syncResolve.resolveConflict({ dir, base: 'main', cfg, record: {}, files: syncResolve.unmergedFiles(dir), maxWaitMs: 1000 });
+    assert.strictEqual(r.ok, false);
+    assert.match(r.reason, /submodule pointer is in conflict \(lib\)/);
+    assert.strictEqual(fs.existsSync(process.env.FAKE_LOG), false, 'the engine was never asked');
+    assert.strictEqual(fs.existsSync(process.env.FAKE_MG_LOG), false, 'Mergiraf was never run');
+    assert.strictEqual(g(dir, ['rev-parse', 'HEAD']), pre);
+    assert.strictEqual(syncResolve.mergeInProgress(dir), false);
+  } finally {
+    for (const [k, v] of Object.entries({ PARALLEL_PR_HOME: saved.home, PARALLEL_PR_BIN_CLAUDE: saved.claude, PARALLEL_PR_BIN_MERGIRAF: saved.mg, FAKE_LOG: saved.log, FAKE_MG_LOG: saved.mgLog })) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('an engine that edited the conflict and then failed stops the rotation: the next engine never writes over it', () => {
+  const { w, dir } = world({ review: { requiredFor: 'critical', criticalPaths: ['secure/**'], engines: ['claude', 'gemini'], maxParallel: 2 } });
+  w.env.PARALLEL_PR_BIN_GEMINI = w.env.PARALLEL_PR_BIN_CLAUDE;
+  w.env.FAKE_RESOLVE = 'editfail';
+  baseMoves(w, 'a.txt', 'theirs\n');
+  const before = h.git(dir, ['rev-parse', 'HEAD']);
+  const r = h.deliver(w, dir);
+  assert.strictEqual(r.status, 5, r.stderr);
+  assert.strictEqual(engineRuns(w, 'resolve').length, 1, 'one engine ran, the second was not handed the half-edited files');
+  assert.strictEqual(h.git(dir, ['rev-parse', 'HEAD']), before);
+  noMergeInProgress(dir);
+  cleanTree(dir);
 });

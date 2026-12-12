@@ -64,6 +64,14 @@ function unmergedFiles(dir) {
   return r.status === 0 ? r.stdout.split(/\r?\n/).filter(Boolean) : [];
 }
 
+// Conflicted paths that are submodule pointers (mode 160000). Neither Mergiraf nor an engine editing files can pick
+// a commit for a submodule, so such a conflict stops at once instead of spending minutes of an engine on it.
+function conflictedSubmodules(dir) {
+  const r = common.git(dir, ['-c', 'core.quotePath=false', 'ls-files', '-u']);
+  if (r.status !== 0) return [];
+  return [...new Set(r.stdout.split(/\r?\n/).filter((l) => l.startsWith('160000 ')).map((l) => l.slice(l.indexOf('\t') + 1)))];
+}
+
 function mergeInProgress(dir) {
   return common.git(dir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).status === 0;
 }
@@ -172,6 +180,8 @@ function resolveConflict({ dir, base, cfg, record, files, maxWaitMs }) {
   };
   const say = (msg) => console.error('[deliver] ' + msg);
   let reason = 'automatic resolution is off';
+  const pointers = conflictedSubmodules(dir);
+  if (pointers.length) return fail('a submodule pointer is in conflict (' + pointers.slice(0, 3).join(', ') + '); pick its commit by hand');
 
   if (sync.mergiraf !== false && mergirafAvailable()) {
     say(files.length + ' file(s) in conflict with ' + base + ': trying Mergiraf');
@@ -189,7 +199,7 @@ function resolveConflict({ dir, base, cfg, record, files, maxWaitMs }) {
     // the engine starts from git's own conflict, not from what Mergiraf left
     if (sync.engineResolve !== false) {
       const again = common.git(dir, ['merge', '--no-edit', 'origin/' + base]);
-      if (again.status === 0) { record.syncResolvedBy = 'mergiraf'; return { ok: true }; }
+      if (again.status === 0) { record.syncResolvedBy = 'git'; return { ok: true }; }
       if (!unmergedFiles(dir).length) return fail('the merge failed without a conflict: ' + common.tail((again.stderr || '').trim(), 5));
     }
   }

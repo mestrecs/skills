@@ -476,7 +476,8 @@ function runRepair({ engine, engCfg, dir, seat, prompt, slotsDir, slots, pr, max
 function runEngineEdit({ cfg, dir, prompt, maxWaitMs, pr }) {
   const rc = cfg.review;
   const tried = [];
-  const snapshot = () => common.git(dir, ['status', '--porcelain']).stdout;
+  // `git status` alone misses an edit to a file still in conflict (it stays "UU"); the worktree diff does not.
+  const snapshot = () => common.git(dir, ['status', '--porcelain']).stdout + '\0' + common.git(dir, ['diff']).stdout;
   const before = snapshot();
   let lastError = 'no review engine available';
   for (;;) {
