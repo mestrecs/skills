@@ -19,6 +19,9 @@ const prompt = fs.readFileSync(0, 'utf8');
 fs.appendFileSync(process.env.FAKE_PROMPTS, prompt + '\\n=====\\n');
 fs.mkdirSync('secure', { recursive: true });
 if (prompt.includes('rejected your edits')) {
+  // What the engine could commit with "git commit -a" right now: nothing of the report may be staged or changed.
+  const st = require('child_process').execFileSync('git', ['status', '--porcelain', '--', 'reviews'], { encoding: 'utf8' });
+  fs.appendFileSync(process.env.FAKE_PROMPTS + '.reports', st);
   if (!process.env.FAKE_REPAIR_NOOP) fs.writeFileSync('secure/reviewer.txt', 'GOOD\\n');
   console.log('Corrected.');
   process.exit(0);
@@ -75,16 +78,23 @@ test('check output: no color codes, no line-ending warnings, no blank lines, the
   assert.strictEqual(review.cleanCheckOutput(raw), '[guard] BLOCKED: a.js:3 filters by one company\nwarning: something else that matters');
   const long = Array.from({ length: 200 }, (_, i) => 'line ' + i).join('\n');
   const out = review.cleanCheckOutput(long).split('\n');
-  assert.strictEqual(out.length, 80);
-  assert.strictEqual(out[79], 'line 199', 'the end is kept: the reason comes last');
-  assert.ok(review.cleanCheckOutput('x'.repeat(9000)).length <= 6000);
+  assert.strictEqual(out.length, 81);
+  assert.strictEqual(out[0], 'line 0', 'the start is kept: a hook may name the reason first');
+  assert.strictEqual(out[20], '... (120 lines left out) ...');
+  assert.strictEqual(out[80], 'line 199', 'the end is kept: most hooks name the reason last');
+  assert.ok(review.cleanCheckOutput('x'.repeat(9000)).length <= 303);
 });
 
-test('a push refused by the remote is not repaired; a push refused by a local hook is', () => {
-  assert.ok(review.pushRejectedByRemote(' ! [rejected]        HEAD -> pr/x (fetch first)\nerror: failed to push some refs'));
-  assert.ok(review.pushRejectedByRemote(' ! [remote rejected] HEAD -> pr/x (protected branch hook declined)'));
-  assert.ok(review.pushRejectedByRemote(' ! [rejected] HEAD -> pr/x (non-fast-forward)'));
-  assert.ok(!review.pushRejectedByRemote("[pre-push] FAILED: npm test\nnot ok 3 - list check\nerror: failed to push some refs to 'origin'"));
+test('only a push refused by a local hook is repaired: not the remote, the network, or a Git in another language', () => {
+  const hook = "[pre-push] FAILED: npm test\nnot ok 3 - list check\nerror: failed to push some refs to 'https://example.invalid/r.git'";
+  assert.ok(review.pushRefusedByLocalHook(hook));
+  assert.ok(!review.pushRefusedByLocalHook(" ! [rejected]        HEAD -> pr/x (fetch first)\nerror: failed to push some refs to 'origin'"));
+  assert.ok(!review.pushRefusedByLocalHook(" ! [remote rejected] HEAD -> pr/x (protected branch hook declined)\nerror: failed to push some refs to 'origin'"));
+  assert.ok(!review.pushRefusedByLocalHook(" ! [rejected] HEAD -> pr/x (non-fast-forward)\nerror: failed to push some refs to 'origin'"));
+  assert.ok(!review.pushRefusedByLocalHook("fatal: unable to access 'https://example.invalid/r.git/': Could not resolve host"));
+  assert.ok(!review.pushRefusedByLocalHook('git@example.invalid: Permission denied (publickey).\nfatal: Could not read from remote repository.'));
+  assert.ok(!review.pushRefusedByLocalHook("error: falha ao enviar algumas referências para 'origin'"), 'no evidence, no repair');
+  assert.ok(!review.pushRefusedByLocalHook(''));
 });
 
 test('repairAttempts: default 2, 0 turns it off, the config accepts 0 to 5 only', () => {
@@ -131,6 +141,7 @@ test('e2e: the push hook rejects the reviewer fix, the reviewer repairs it, the 
   assert.strictEqual(h.git(w.origin, ['show', report.head + ':secure/reviewer.txt']).trim(), 'GOOD', 'the report was written for the repaired code');
   const reports = h.git(w.origin, ['log', '--format=%s', 'main']).split(/\r?\n/).filter((s) => /^review: PR 1 /.test(s));
   assert.deepStrictEqual(reports, ['review: PR 1 APPROVE'], 'the refused report commit was taken back, not left in the history');
+  assert.strictEqual(fs.readFileSync(w.prompts + '.reports', 'utf8'), '', 'during the repair the old report was neither staged nor changed');
 });
 
 test('e2e: a repair that does not fix it stops after the attempts, with the hook reason shown', () => {

@@ -376,7 +376,7 @@ function commitLeftovers(dir, ignore) {
     // A commit hook's reason is at the END of the output, after Git's line-ending warnings: keep the end.
     const output = cleanCheckOutput(String(commit.stderr || '') + '\n' + String(commit.stdout || ''));
     const err = new Error('could not commit reviewer changes: ' + output.split('\n').slice(-15).join('\n'));
-    if (!/index\.lock|Author identity unknown|unable to auto-detect email|nothing (added )?to commit/i.test(output)) err.checkOutput = output;
+    if (!/index\.lock|Author identity unknown|unable to auto-detect email|nothing (added )?to commit|gpg failed|failed to write commit object|cannot lock ref/i.test(output)) err.checkOutput = output;
     throw err;
   }
   return true;
@@ -385,19 +385,25 @@ function commitLeftovers(dir, ignore) {
 // ---------- repair: the repository's own checks rejected the reviewer's edits ----------
 
 // PURE. A check's output as the reviewer and the log need it: no color codes, no Git line-ending warnings, no blank
-// lines, the last 80 lines and at most 6000 characters (the reason is at the end), secrets redacted.
+// lines, secrets redacted. A long output keeps its first 20 and last 60 lines (a hook may name the reason first and
+// then print a long log, or the other way round), each line at most 300 characters.
 function cleanCheckOutput(text) {
   const { redact } = require('./pr-body.cjs');
   const lines = redact(String(text || '')).replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/)
-    .filter((l) => l.trim() && !/^warning: .*\bC?R?LF will be replaced by C?R?LF\b/.test(l.trim()));
-  const out = lines.slice(-80).join('\n');
-  return out.length > 6000 ? out.slice(-6000) : out;
+    .filter((l) => l.trim() && !/^warning: .*\bC?R?LF will be replaced by C?R?LF\b/.test(l.trim()))
+    .map((l) => (l.length > 300 ? l.slice(0, 300) + '...' : l));
+  if (lines.length <= 80) return lines.join('\n');
+  return lines.slice(0, 20).concat(['... (' + (lines.length - 80) + ' lines left out) ...'], lines.slice(-60)).join('\n');
 }
 
-// PURE. The push was refused by the remote (someone pushed meanwhile, a protected branch), not by a local hook:
-// no edit of the reviewer can fix that.
-function pushRejectedByRemote(stderr) {
-  return /\[(remote )?rejected\]|\(fetch first\)|non-fast-forward|stale info|protected branch/i.test(String(stderr || ''));
+// PURE. Did a LOCAL hook refuse the push (the only refusal an edit of the reviewer can fix)? Positive evidence only:
+// Git's "failed to push some refs" with no ref line from the remote (" ! [rejected]", " ! [remote rejected]") and no
+// "fatal:" (network, authentication, missing remote). A Git that prints these messages in another language is never
+// repaired: no evidence, no repair (the hook's own environment is left alone).
+function pushRefusedByLocalHook(stderr) {
+  const t = String(stderr || '');
+  return /failed to push some refs/.test(t) && !/^\s*!\s*\[/m.test(t) && !/^fatal:/m.test(t)
+    && !/Permission denied|Could not read from remote|unable to access|Connection (refused|reset|timed out)|Operation timed out/i.test(t);
 }
 
 // How many times the reviewer may fix its own edits after the repository's checks reject them. Default 2.
@@ -428,6 +434,14 @@ function reviewerFiles(dir, head) {
     for (const n of r.stdout.split(/\r?\n/)) if (n && !n.startsWith('reviews/')) names.add(n);
   }
   return [...names].slice(0, 30);
+}
+
+// The report file back to what HEAD has (or gone, when HEAD has none), unstaged. False when Git refuses.
+function restoreReport(dir, rel) {
+  if (common.git(dir, ['reset', '-q', '--', rel]).status !== 0) return false;
+  if (common.git(dir, ['cat-file', '-e', 'HEAD:' + rel]).status === 0) return common.git(dir, ['checkout', '-q', 'HEAD', '--', rel]).status === 0;
+  fs.rmSync(path.join(dir, rel), { force: true });
+  return true;
 }
 
 // One repair run of the engine that reviewed, on the same Codex seat, holding a review slot like the review itself.
@@ -613,9 +627,10 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
       const push = common.git(dir, ['push', 'origin', 'HEAD:refs/heads/' + pr.headBranch]);
       if (push.status === 0) break;
       const output = cleanCheckOutput(push.stderr);
-      // A hook refused the push: take the report commit back (it is written again for the repaired head), repair, retry.
-      if (repairsUsed < repairsAllowed && !pushRejectedByRemote(push.stderr) && reviewedHead !== head
-        && common.git(dir, ['reset', '--soft', reviewCommit + '~1']).status === 0) {
+      // A local hook refused the push of edits the reviewer made: take the report commit back and put the report file
+      // back as it was (it is written again for the repaired head), so the engine cannot commit the old report.
+      if (repairsUsed < repairsAllowed && pushRefusedByLocalHook(push.stderr) && reviewedHead !== head
+        && common.git(dir, ['reset', '--soft', reviewCommit + '~1']).status === 0 && restoreReport(dir, rel)) {
         repair('push hook', output);
         continue;
       }
@@ -631,7 +646,7 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
 module.exports = {
   engineErrorTail,
   globToRegExp, needsReview, engineAllowed, pickEngine, parseVerdict, formatReviewFile, parseReviewFile,
-  gateReviewOk, netDiffSignature, extractSymbols, buildPrompt, engineCommand, listChanged, normPath, commitLeftovers, submodulePaths, cleanCheckOutput, pushRejectedByRemote, repairAttempts, repairPrompt,
+  gateReviewOk, netDiffSignature, extractSymbols, buildPrompt, engineCommand, listChanged, normPath, commitLeftovers, submodulePaths, cleanCheckOutput, pushRefusedByLocalHook, repairAttempts, repairPrompt,
   codexSeats, runAcrossSeats, readQuota, lastRateLimits, codexSeatsQuota, seatExhausted, orderSeatsByRoom,
 };
 
