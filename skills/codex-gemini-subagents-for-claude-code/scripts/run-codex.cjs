@@ -8,7 +8,7 @@ const cp = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnCli, killTree, reserveHelper } = require('./cli-process.cjs');
+const { spawnCli, killTree, onceDone, reserveHelper } = require('./cli-process.cjs');
 const { engineHome, loadConfig, codexAccountEnv } = require('./config.cjs');
 const {
   readQuotaFile, checkQuota, markCeiling, looksLikeQuotaError, codexQuotaKey,
@@ -211,7 +211,7 @@ function waitForAttempt(child, cfg, account, prompt, answerFile, startedAt) {
   return new Promise((resolve) => {
     let spawnError;
     child.once('error', (err) => { spawnError = err; });
-    child.once('close', (status) => {
+    onceDone(child, (status) => {
       clearInterval(watchdog);
       clearTimeout(hardTimer);
       if (spawnError) {

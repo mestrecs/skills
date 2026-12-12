@@ -4,7 +4,7 @@
 //   node run-gemini.cjs <dir> <request.md> <answer.txt> [--deliver] [--model <m>] [--timeout <s>] [--cli gemini|agy] [--effort <e> (agy)]
 //   node run-gemini.cjs --quota-only
 // Exit 3: at quota ceiling (before start, mid-run via watchdog, or quota error in output) + writes ceiling marker.
-const { spawnCli, killTree, reserveHelper } = require('./cli-process.cjs');
+const { spawnCli, killTree, onceDone, reserveHelper } = require('./cli-process.cjs');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -198,7 +198,7 @@ function main() {
     process.exitCode = 1;    return;
   });
 
-  child.on('close', (status) => {
+  onceDone(child, (status) => {
     clearInterval(watchdog);
     clearTimeout(hardTimer);
     cleanupTemp();

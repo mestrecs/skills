@@ -117,6 +117,15 @@ if (mode === 'quota') {
   console.error('Error 429 rate limit exceeded');
   process.exit(1);
 }
+if (mode === 'server') {
+  // Leaves a process behind that holds a copy of this CLI's stdout, like a test
+  // database the CLI started and did not stop.
+  const kid = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit', detached: true });
+  fs.writeFileSync(process.env.FAKE_PID_FILE, String(kid.pid));
+  kid.unref();
+  if (out) fs.writeFileSync(out, 'Done with a server left running');
+  process.exit(0);
+}
 if (mode === 'sleep') {
   fs.writeFileSync(require('path').join(process.env.ENGINE_SWITCH_HOME, 'quota-codex.json'),
     JSON.stringify({ windowPct: 95, weekPct: 20, at: Date.now() }));
@@ -161,7 +170,24 @@ if (mode === 'sleep') {
     assert.strictEqual(fs.existsSync(path.join(home, 'ceilings', 'codex.json')), true);
     fs.rmSync(path.join(home, 'ceilings', 'codex.json'), { force: true });
 
-    // 5. Watchdog mid-run stop -> kills sleeping child and exits 3
+    // 5. A process the CLI left running holds its stdout: the runner still finishes
+    fs.writeFileSync(path.join(home, 'quota-codex.json'), JSON.stringify({ windowPct: 40, weekPct: 20, at: Date.now() }));
+    const pidFile = path.join(tmp, 'server.pid');
+    try {
+      const t0 = Date.now();
+      const srv = cp.spawnSync(process.execPath, [CODEX_SCRIPT, work, req, ans], {
+        env: env({ FAKE_MODE: 'server', FAKE_PID_FILE: pidFile, ENGINE_SWITCH_CLOSE_GRACE_MS: '300' }),
+        encoding: 'utf8',
+        timeout: 20000,
+      });
+      assert.strictEqual(srv.status, 0, 'runner hung or failed: ' + srv.stdout + srv.stderr);
+      assert.ok(Date.now() - t0 < 15000);
+      assert.match(fs.readFileSync(ans, 'utf8'), /server left running/);
+    } finally {
+      try { process.kill(Number(fs.readFileSync(pidFile, 'utf8'))); } catch (_) {}
+    }
+
+    // 6. Watchdog mid-run stop -> kills sleeping child and exits 3
     fs.writeFileSync(path.join(home, 'quota-codex.json'), JSON.stringify({ windowPct: 40, weekPct: 20, at: Date.now() }));
     const child = cp.spawn(process.execPath, [CODEX_SCRIPT, work, req, ans], {
       env: env({ FAKE_MODE: 'sleep', ENGINE_SWITCH_WATCHDOG_MS: '150' }),

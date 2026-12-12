@@ -55,6 +55,34 @@ function killTree(child) {
   } catch (_) {}
 }
 
+const CLOSE_GRACE_MS = 5000;
+
+// Calls cb(status) once when the child is done. 'close' waits until every copy of the
+// child's stdout and stderr is closed, and a server the CLI started (a test database,
+// an MCP server) can keep a copy open long after the CLI itself exits, so 'close'
+// never comes and the runner waits forever. After 'exit', give the pipes a short
+// grace to drain, then stop waiting for them.
+function onceDone(child, cb, graceMs) {
+  let done = false;
+  let timer = null;
+  const finish = (status) => {
+    if (done) return;
+    done = true;
+    if (timer) clearTimeout(timer);
+    cb(status);
+  };
+  child.once('close', finish);
+  child.once('exit', (status) => {
+    const ms = graceMs ?? (Number(process.env.ENGINE_SWITCH_CLOSE_GRACE_MS) || CLOSE_GRACE_MS);
+    timer = setTimeout(() => {
+      for (const s of [child.stdout, child.stderr]) {
+        try { if (s) s.destroy(); } catch (_) {}
+      }
+      finish(status);
+    }, ms);
+  });
+}
+
 const SLOT_LOCK = 'lock';
 
 function sleepSync(ms) {
@@ -156,4 +184,4 @@ function reserveHelper(dir, limit, { lockWaitMs = 15000, wait = () => sleepSync(
   }
 }
 
-module.exports = { spawnCli, spawnCliSync, killTree, reserveHelper, _dropLock: dropLock };
+module.exports = { spawnCli, spawnCliSync, killTree, onceDone, reserveHelper, _dropLock: dropLock };
