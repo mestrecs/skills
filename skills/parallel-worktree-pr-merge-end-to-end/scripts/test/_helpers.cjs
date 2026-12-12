@@ -98,7 +98,7 @@ function makeWorld(overrides) {
   const env = testEnv({
     ...GIT_ENV, PARALLEL_PR_POLL_MS: '50',
     PARALLEL_PR_HOME: home, PARALLEL_PR_GH: ghStub, PARALLEL_PR_GLAB: glabStub, FAKE_GH_STATE: state, FAKE_ORIGIN: origin,
-    PARALLEL_PR_BIN_CLAUDE: engine, PARALLEL_PR_BIN_CODEX: missing, PARALLEL_PR_BIN_GEMINI: missing,
+    PARALLEL_PR_BIN_CLAUDE: engine, PARALLEL_PR_BIN_CODEX: missing, PARALLEL_PR_BIN_GEMINI: missing, PARALLEL_PR_BIN_MERGIRAF: missing,
     FAKE_ENGINE_VERDICT: 'APPROVE',
   });
   return { tmp, origin, repo, home, state, engine, missing, env, wtRoot: path.join(tmp, 'widgets-wt') };

@@ -35,6 +35,9 @@ const DEFAULTS = {
   // The delivery writes the PR text itself when --body is left out; useEngine adds the two judgment lines.
   prBody: { useEngine: true },
   guard: { rules: GUARD_RULES },
+  // A conflict with the base during a delivery: try Mergiraf (only if installed), then the review engine. Either one
+  // changes the head, so the suite and the review gate run again before the merge. false turns that try off.
+  sync: { mergiraf: true, engineResolve: true },
   parallel: { suiteSlots: 2, stuckSuiteMinutes: 15, minFreeMemoryGB: 2 },
   review: {
     requiredFor: 'critical',
@@ -122,6 +125,9 @@ function validateConfig(cfg) {
     e.push('guard.rules must be an object');
   } else if (Object.entries(cfg.guard.rules).some(([rule, enabled]) => !Object.hasOwn(GUARD_RULES, rule) || typeof enabled !== 'boolean')) {
     e.push('guard.rules accepts booleans for basePush, noVerify, manualPrMerge, mainCheckout and sharedDependencies');
+  }
+  if (!isObj(cfg.sync) || typeof cfg.sync.mergiraf !== 'boolean' || typeof cfg.sync.engineResolve !== 'boolean') {
+    e.push('sync.mergiraf and sync.engineResolve must be true or false');
   }
   const p = cfg.parallel || {};
   if (!Number.isInteger(p.suiteSlots) || p.suiteSlots < 1) e.push('parallel.suiteSlots must be an integer >= 1');

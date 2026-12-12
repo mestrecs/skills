@@ -94,6 +94,7 @@ If review is required for critical paths, also ask for the glob list (migrations
 | `review.singlePass` | Default `true`: the reviewer fixes and approves, and a BLOCK needs an `OWNER-QUESTION:` line. `false` restores the old rounds. |
 | `review.blockCeiling` | Default `0` (no ceiling). A positive number stops after that many blocked heads until `--separated` is given. |
 | `review.repairAttempts` | Default `2`. When the repository's commit or push hook rejects the reviewer's edits, the engine that reviewed gets the hook's output and fixes its edits, up to this many times, before the review stops. `0` turns it off. |
+| `sync.mergiraf`, `sync.engineResolve` | Both default `true`. A conflict with the base during a delivery is first retried with [Mergiraf](https://mergiraf.org) (only if the `mergiraf` binary is installed), then handed to the review engine, outside the merge lock. Either way the head changes, so the whole suite and the review gate run again before the merge; a failure aborts the merge and stops with exit 5. `false` turns that step off. |
 | `focusedTests` | Null (off), or `{ command, testPatterns, fullSuiteFor }`. `command` holds `{tests}` or `{files}`. |
 | `submodules` | `[{ path, repo }]`: delivery moves the pointer when the delivery text cites a merged `repo#n`. |
 | `prBody.useEngine` | Default `true`: one short engine call writes the Why and Left out lines of the PR text. |

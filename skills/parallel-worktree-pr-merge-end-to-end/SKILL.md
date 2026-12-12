@@ -86,7 +86,7 @@ How to ask, per tool:
 | 2 | Usage or config error, dirty worktree, nothing to deliver | Read the message; commit the files you touched, fix the flag or config. |
 | 3 | Review missing or blocked | A BLOCK carries `OWNER-QUESTION: ...`: a decision for the project owner. Ask it, then change the code or run again. With `review.blockCeiling` set, a reached ceiling asks for `--separated`. |
 | 4 | Gate refused, push refused or forge CLI failed | Read the printed reason for the refusal. |
-| 5 | Merge conflict with base | Merge base in the worktree, resolve, commit, run again. |
+| 5 | Merge conflict with base that automatic resolution could not settle (Mergiraf if installed, then the review engine; `sync.mergiraf`, `sync.engineResolve`) | Merge base in the worktree, resolve, commit, run again. The message says why the automatic try failed. A conflict resolved automatically changes the head, so the suite and the review run again before the merge. |
 | 6 | Tests red | Find the cause. Never retry until green. |
 | 7 | Merge lock busy past `--max-wait` (default 900 s), or another delivery of the same branch is already running (it stops at once and names the pid) | Run again later; start the next task meanwhile. |
 

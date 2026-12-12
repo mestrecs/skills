@@ -13,6 +13,7 @@ const common = require('./common.cjs');
 const { loadConfig, repoRoot, mainRoot } = require('./config.cjs');
 const { createForge } = require('./forge.cjs');
 const review = require('./review.cjs');
+const syncResolve = require('./sync-resolve.cjs');
 const { buildBody } = require('./pr-body.cjs');
 const focusedTests = require('./focused-tests.cjs');
 const { bumpPointers } = require('./submodule-pointer.cjs');
@@ -164,18 +165,34 @@ function remoteHead(dir, branch) {
   return r.status === 0 ? (r.stdout.split(/\s+/)[0] || null) : null;
 }
 
-// Merge origin/<base> into the branch. Returns true when it merged cleanly (or was already in).
-function syncWithBase(dir, base) {
+// Merge origin/<base> into the branch. Returns true when it merged (or was already in). A conflict is resolved
+// automatically only when `auto` is given ({ cfg, record, maxWaitMs }: Mergiraf, then the review engine; see
+// sync-resolve.cjs); otherwise, or when that fails, the merge is aborted, the worktree is clean, and it returns
+// false with the reason in record.syncFailure.
+function syncWithBase(dir, base, auto) {
   const f = common.git(dir, ['fetch', 'origin', base]);
   if (f.status !== 0) throw new Stop(2, 'cannot fetch origin/' + base + ': ' + f.stderr.trim());
   if (isAncestor(dir, 'origin/' + base, 'HEAD')) return true;
   const m = common.git(dir, ['merge', '--no-edit', 'origin/' + base]);
-  if (m.status !== 0) {
-    common.git(dir, ['merge', '--abort']);
+  if (m.status === 0) return true;
+  const files = syncResolve.unmergedFiles(dir);
+  if (auto && files.length && syncResolve.autoResolveEnabled(auto.cfg)) {
+    const r = syncResolve.resolveConflict({ dir, base, cfg: auto.cfg, record: auto.record, files, maxWaitMs: auto.maxWaitMs });
+    if (r.ok) { delete auto.record.syncFailure; return true; }
+    auto.record.syncFailure = r.reason;
+    say('automatic resolution failed: ' + r.reason);
     return false;
   }
-  return true;
+  common.git(dir, ['merge', '--abort']);
+  return false;
 }
+
+// Thrown when the base moved into a conflict while this delivery held the merge lock: the lock is let go (the
+// `finally` of the lock), and the delivery starts again from the top, where the conflict is resolved outside the lock.
+class Restart extends Error {}
+
+const conflictMessage = (base, record, tail) => 'conflict with ' + base + ': resolve it in the worktree and run again' + tail
+  + (record.syncFailure ? ' (automatic resolution failed: ' + record.syncFailure + ')' : '');
 
 function runTests(dir, cfg) {
   return runCommands(dir, [].concat(cfg.testCommand));
@@ -237,7 +254,34 @@ function reviewGate(dir, cfg, n) {
     if (then.status !== 0 || now.status !== 0) return false;
     return netDiff(then.stdout.trim(), rv.head, file) === netDiff(now.stdout.trim(), 'HEAD', file);
   };
-  const g = review.gateReviewOk(text, { headIsDescendant: desc, filesSinceReview: since, baseMovedFiles: moved, sameNetDiff });
+  // Files where a merge since the review resolved a conflict (the merge result differs from every parent). Computed once, on first use.
+  // A failure is remembered and thrown on every later call too: a half-built set must never excuse a file.
+  let resolvedByMerge = null;
+  let resolvedError = null;
+  const conflictResolved = (file) => {
+    if (resolvedError) throw resolvedError;
+    if (!resolvedByMerge) try {
+      const merges = common.git(dir, ['log', '--merges', '--format=%H', rv.head + '..HEAD']);
+      if (merges.status !== 0) throw new Error('git log failed');
+      const found = new Set();
+      for (const m of merges.stdout.split(/\r?\n/).filter(Boolean)) {
+        // Which files conflict when the two parents of this merge are merged again (Git 2.38 or newer)? Those are the
+        // ones whose result somebody or something resolved. A file both sides changed in different places is not one.
+        // Anything that cannot be told (older Git, an octopus merge) throws: the gate then excuses nothing.
+        const parents = common.git(dir, ['rev-list', '--parents', '-n', '1', m]).stdout.trim().split(/\s+/).slice(1);
+        if (parents.length !== 2) throw new Error('merge ' + m + ' does not have two parents');
+        const t = common.git(dir, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', parents[0], parents[1]]);
+        if (t.status !== 0 && t.status !== 1) throw new Error('git merge-tree failed for ' + m + ': ' + t.stderr.trim());
+        if (t.status === 1) for (const f of t.stdout.split('\0').slice(1).filter(Boolean)) found.add(review.normPath(f));
+      }
+      resolvedByMerge = found;
+    } catch (e) {
+      resolvedError = e;
+      throw e;
+    }
+    return resolvedByMerge.has(review.normPath(file));
+  };
+  const g = review.gateReviewOk(text, { headIsDescendant: desc, filesSinceReview: since, baseMovedFiles: moved, sameNetDiff, conflictResolved });
   const codeChanged = since.some((file) => !review.normPath(file).startsWith('reviews/'));
   return Object.assign(g, { verdict: rv.verdict, stale: !desc || codeChanged });
 }
@@ -351,8 +395,16 @@ async function deliver(argv, readConfig = loadConfig) {
   const record = { event: 'delivery', repo: cfg.repo, stagesMs: {} };
   const started = performance.now();
   try {
-    record.exit = await deliverBranch({ dir, cfg, flags, body, separated, record });
-    return record.exit;
+    for (;;) {
+      try {
+        record.exit = await deliverBranch({ dir, cfg, flags, body, separated, record });
+        return record.exit;
+      } catch (err) {
+        if (!(err instanceof Restart)) throw err;
+        // the merge lock was released on the way out; the one restart is already counted in record.syncRestarts
+        say('delivering again from the top');
+      }
+    }
   } catch (err) {
     record.exit = err.exitCode || 2;
     throw err;
@@ -403,7 +455,8 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
   }
 
   // 1. up to date with base
-  if (!time('sync', () => syncWithBase(dir, base))) throw new Stop(5, 'conflict with ' + base + ': resolve it in the worktree and run again');
+  const auto = { cfg, record, maxWaitMs };
+  if (!time('sync', () => syncWithBase(dir, base, auto))) throw new Stop(5, conflictMessage(base, record, ''));
   let files = changedFiles(dir, 'origin/' + base, 'HEAD');
   if (!files.length) throw new Stop(2, 'nothing to deliver: no difference from ' + base);
 
@@ -552,7 +605,16 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
     // again instead of stopping at the gate with "does not contain the latest base". Bounded, so a base that never
     // stops moving still ends at the gate.
     for (let round = 1; ; round++) {
-      if (!time('sync', () => syncWithBase(dir, base))) throw new Stop(5, 'conflict with ' + base + ' while waiting for the merge lock');
+      // No automatic resolution here: it can take many minutes (an engine), and the merge lock must not be held that long.
+      if (!time('sync', () => syncWithBase(dir, base))) {
+        // Once per delivery: leave the lock, start again, resolve at the top (outside the lock), test and review again.
+        if (syncResolve.autoResolveEnabled(cfg) && !record.syncRestarts) {
+          record.syncRestarts = 1;
+          say('conflict with ' + base + ' while waiting for the merge lock: letting go of the lock to resolve it, then delivering again');
+          throw new Restart('restart');
+        }
+        throw new Stop(5, conflictMessage(base, record, ' while waiting for the merge lock'));
+      }
       for (const note of alignSubmodules(dir)) say(note);
       if (needsRetest(baseline, snapshot())) {
         if (tested) {
