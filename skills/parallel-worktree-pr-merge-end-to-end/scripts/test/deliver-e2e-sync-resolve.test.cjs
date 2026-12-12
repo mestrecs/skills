@@ -14,7 +14,7 @@ for (const k of Object.keys(process.env)) {
   if (/^GIT_(DIR|WORK_TREE|INDEX_FILE)$/i.test(k)) delete process.env[k];
 }
 
-// FAKE_RESOLVE: ok (writes both sides), underline (both sides under a heading), markers (leaves markers), commit (commits by itself), nothing, other (edits another file).
+// FAKE_RESOLVE: ok (writes both sides), underline (both sides under a heading), markers (leaves markers), commit (commits by itself), nothing, other (edits another file), staged (edits and stages another file).
 // Every run is logged to FAKE_LOG: what it was asked, and whether a merge lock existed at that moment.
 const ENGINE = `'use strict';
 const fs = require('fs'); const path = require('path'); const cp = require('child_process');
@@ -31,11 +31,12 @@ if (prompt.includes('You are resolving a git merge')) {
   log({ kind: 'resolve', lockHeld, files, prompt });
   const mode = process.env.FAKE_RESOLVE || 'ok';
   for (const f of files) {
-    if (mode === 'ok' || mode === 'commit' || mode === 'other') fs.writeFileSync(f, 'mine\\ntheirs\\n');
+    if (mode === 'ok' || mode === 'commit' || mode === 'other' || mode === 'staged') fs.writeFileSync(f, 'mine\\ntheirs\\n');
     if (mode === 'underline') fs.writeFileSync(f, 'Title\\n=======\\nmine\\ntheirs\\n');
     if (mode === 'markers') fs.writeFileSync(f, '<<<<<<< HEAD\\nmine\\n=======\\ntheirs\\n>>>>>>> origin/main\\n');
   }
-  if (mode === 'other') fs.writeFileSync('check.cjs', fs.readFileSync('check.cjs', 'utf8') + '// touched\\n');
+  if (mode === 'other' || mode === 'staged') fs.writeFileSync('check.cjs', fs.readFileSync('check.cjs', 'utf8') + '// touched\\n');
+  if (mode === 'staged') cp.execFileSync('git', ['add', 'check.cjs']);
   if (mode === 'commit') { cp.execFileSync('git', ['add', '-A']); cp.execFileSync('git', ['commit', '--no-edit']); }
   console.log('Resolved.');
   process.exit(0);
@@ -194,14 +195,15 @@ test('d2) a marker-looking line that all three versions already had is not a lef
   assert.match(onMain(w, 'a.txt'), /^Title\n=======\nmine\ntheirs/);
 });
 
-test('d3) the engine commits by itself, or edits another file: undone, exit 5', () => {
-  for (const mode of ['commit', 'other', 'nothing']) {
+test('d3) the engine commits by itself, or edits (even stages) another file: undone, exit 5', () => {
+  for (const mode of ['commit', 'other', 'staged', 'nothing']) {
     const { w, dir } = world();
     w.env.FAKE_RESOLVE = mode;
     baseMoves(w, 'a.txt', 'theirs\n');
     const before = h.git(dir, ['rev-parse', 'HEAD']);
     const r = h.deliver(w, dir);
     assert.strictEqual(r.status, 5, mode + ': ' + r.stderr);
+    if (mode === 'staged') assert.match(r.stderr, /staged files outside the conflict/);
     assert.strictEqual(h.git(dir, ['rev-parse', 'HEAD']), before, mode + ': head back where it was');
     noMergeInProgress(dir);
     cleanTree(dir);

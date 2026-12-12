@@ -68,6 +68,15 @@ function mergeInProgress(dir) {
   return common.git(dir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).status === 0;
 }
 
+// The index entries of every file outside the conflict, one line each. Compared before and after the engine: a file
+// it staged outside the conflict would otherwise go into the merge commit unseen (`git diff` shows only unstaged edits).
+function indexOutside(dir, files) {
+  const conflict = new Set(files);
+  const r = common.git(dir, ['-c', 'core.quotePath=false', 'ls-files', '-s']);
+  if (r.status !== 0) return null;
+  return r.stdout.split(/\r?\n/).filter((line) => line && !conflict.has(line.slice(line.indexOf('\t') + 1))).join('\n');
+}
+
 function stageText(dir, stage, file) {
   const r = common.git(dir, ['show', ':' + stage + ':' + file]);
   return r.status === 0 ? r.stdout : '';
@@ -91,7 +100,7 @@ function restore(dir, preHead, untrackedBefore) {
 
 // After the engine: check what it left and finish the merge. Returns null when the merge commit was made, or the
 // reason it was not (the caller restores).
-function finishMerge(dir, files, untrackedBefore) {
+function finishMerge(dir, files, untrackedBefore, indexBefore) {
   if (!mergeInProgress(dir)) return 'the engine ended the merge itself';
   for (const file of files) {
     const target = path.join(dir, file);
@@ -102,6 +111,8 @@ function finishMerge(dir, files, untrackedBefore) {
     const allowed = Math.max(...[1, 2, 3].map((n) => markerCount(stageText(dir, n, file))));
     if (markerCount(text) > allowed) return 'conflict markers left in ' + file;
   }
+  const indexNow = indexOutside(dir, files);
+  if (indexBefore === null || indexNow !== indexBefore) return 'the engine staged files outside the conflict';
   if (common.git(dir, ['add', '-A', '--', ...files]).status !== 0) return 'could not stage the resolved files';
   const still = unmergedFiles(dir);
   if (still.length) return 'still unmerged: ' + still.slice(0, 5).join(', ');
@@ -187,8 +198,9 @@ function resolveConflict({ dir, base, cfg, record, files, maxWaitMs }) {
 
   say(files.length + ' file(s) in conflict with ' + base + ': asking the review engine to resolve them');
   const started = Date.now();
+  const indexBefore = indexOutside(dir, files);
   const run = review.runEngineEdit({ cfg, dir, maxWaitMs, pr: record.pr, prompt: enginePrompt({ base, branch, files }) });
-  reason = run.ok ? finishMerge(dir, files, untrackedBefore) : 'the engine did not finish: ' + run.error;
+  reason = run.ok ? finishMerge(dir, files, untrackedBefore, indexBefore) : 'the engine did not finish: ' + run.error;
   if (reason) {
     log('engine', started, false, run.engine ? { engine: run.engine } : {});
     return fail(reason);
