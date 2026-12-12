@@ -47,6 +47,8 @@ const DEFAULTS = {
     // One-pass review: the reviewer fixes and approves; BLOCK only with an OWNER-QUESTION line. 0 = no BLOCK ceiling.
     singlePass: true,
     blockCeiling: 0,
+    // How many times the reviewer fixes its own edits when the repository's commit or push hook rejects them. 0 = never.
+    repairAttempts: 2,
   },
   helpers: { engines: ['claude'], claude: { search: 'haiku', judgment: 'sonnet', thirdTry: 'opus' } },
   deploy: {
@@ -136,6 +138,7 @@ function validateConfig(cfg) {
   }
   if (r.singlePass !== undefined && typeof r.singlePass !== "boolean") e.push("review.singlePass must be true or false");
   if (r.blockCeiling !== undefined && (!Number.isInteger(r.blockCeiling) || r.blockCeiling < 0)) e.push("review.blockCeiling must be a non-negative integer (0 = no ceiling)");
+  if (r.repairAttempts !== undefined && (!Number.isInteger(r.repairAttempts) || r.repairAttempts < 0 || r.repairAttempts > 5)) e.push('review.repairAttempts must be an integer from 0 to 5');
   const d = cfg.deploy || {};
   if (!['none', 'platform', 'vps-actions', 'vps-ssh', 'command'].includes(d.mode)) e.push('deploy.mode is not valid');
   if (d.mode === 'vps-actions' && cfg.forge === 'gitlab') e.push('deploy.mode vps-actions is GitHub-only');

@@ -372,8 +372,78 @@ function commitLeftovers(dir, ignore) {
   const add = common.git(dir, ['--literal-pathspecs', 'add', '--'].concat(files));
   if (add.status !== 0) throw new Error('could not stage reviewer changes');
   const commit = common.git(dir, ['--literal-pathspecs', 'commit', '-m', 'review: fixes by the reviewer', '--'].concat(files));
-  if (commit.status !== 0) throw new Error('could not commit reviewer changes: ' + String(commit.stderr || commit.stdout || '').trim().slice(0, 400));
+  if (commit.status !== 0) {
+    // A commit hook's reason is at the END of the output, after Git's line-ending warnings: keep the end.
+    const output = cleanCheckOutput(String(commit.stderr || '') + '\n' + String(commit.stdout || ''));
+    const err = new Error('could not commit reviewer changes: ' + output.split('\n').slice(-15).join('\n'));
+    if (!/index\.lock|Author identity unknown|unable to auto-detect email|nothing (added )?to commit/i.test(output)) err.checkOutput = output;
+    throw err;
+  }
   return true;
+}
+
+// ---------- repair: the repository's own checks rejected the reviewer's edits ----------
+
+// PURE. A check's output as the reviewer and the log need it: no color codes, no Git line-ending warnings, no blank
+// lines, the last 80 lines and at most 6000 characters (the reason is at the end), secrets redacted.
+function cleanCheckOutput(text) {
+  const { redact } = require('./pr-body.cjs');
+  const lines = redact(String(text || '')).replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/)
+    .filter((l) => l.trim() && !/^warning: .*\bC?R?LF will be replaced by C?R?LF\b/.test(l.trim()));
+  const out = lines.slice(-80).join('\n');
+  return out.length > 6000 ? out.slice(-6000) : out;
+}
+
+// PURE. The push was refused by the remote (someone pushed meanwhile, a protected branch), not by a local hook:
+// no edit of the reviewer can fix that.
+function pushRejectedByRemote(stderr) {
+  return /\[(remote )?rejected\]|\(fetch first\)|non-fast-forward|stale info|protected branch/i.test(String(stderr || ''));
+}
+
+// How many times the reviewer may fix its own edits after the repository's checks reject them. Default 2.
+function repairAttempts(rc) {
+  return rc && Number.isInteger(rc.repairAttempts) ? rc.repairAttempts : 2;
+}
+
+// PURE. The short follow-up that hands the check's output back to the engine that just reviewed.
+function repairPrompt({ number, stage, output, verdict, changed }) {
+  const lines = [
+    'You reviewed pull request #' + number + ' and fixed it yourself (your verdict: ' + verdict + '). The repository\'s own ' + stage + ' rejected your edits.',
+    'Make that check pass by correcting your edits the way its output says: for example, add the new item to the list or manifest the check names, or use the form the project requires.',
+    'Change only what the output points to. Keep your fixes unless the check proves one of them wrong. Do not remove or weaken a test, a check or a hook, and do not change dependencies.',
+    'Leave your edits in the working tree: the tool commits and pushes them and runs the check again.',
+  ];
+  if (changed && changed.length) lines.push('Files you changed: ' + changed.join(', '));
+  lines.push('', 'Output of the check (last lines):', '```', output || '(no output)', '```');
+  return lines.join('\n');
+}
+
+// The files the reviewer changed since the reviewed head, committed or not (the review report left out), at most 30.
+function reviewerFiles(dir, head) {
+  const names = new Set();
+  const tracked = common.git(dir, ['diff', '--name-only', head]);
+  const untracked = common.git(dir, ['ls-files', '--others', '--exclude-standard']);
+  for (const r of [tracked, untracked]) {
+    if (r.status !== 0) continue;
+    for (const n of r.stdout.split(/\r?\n/)) if (n && !n.startsWith('reviews/')) names.add(n);
+  }
+  return [...names].slice(0, 30);
+}
+
+// One repair run of the engine that reviewed, on the same Codex seat, holding a review slot like the review itself.
+function runRepair({ engine, engCfg, dir, seat, prompt, slotsDir, slots, pr, maxWaitMs }) {
+  const started = Date.now();
+  let slot = null;
+  while (!(slot = common.tryAcquireSlot(slotsDir, slots, { pr }, 30 * 60 * 1000))) {
+    if (Date.now() - started > maxWaitMs) return { status: 1, stdout: '', stderr: 'waited too long for a ' + engine + ' slot' };
+    common.sleepSync(Number(process.env.PARALLEL_PR_POLL_MS) || 3000);
+  }
+  try {
+    return common.engineRun(engine, engineCommand(engine, engCfg).args, Object.assign({ cwd: dir, input: prompt, timeout: 25 * 60 * 1000 },
+      seat ? { env: { CODEX_HOME: seat.home }, unset: SEAT_ENV_DROP } : {}));
+  } finally {
+    common.releaseLock(slot);
+  }
 }
 
 function main(argv) {
@@ -507,23 +577,52 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
       continue;
     }
 
+    // The repository's own checks (its commit and push hooks) can reject the reviewer's edits. Field report
+    // 2026-12-12: in two days 31 finished reviews were thrown away like that (a new item missing from a list the
+    // project checks, a form the project forbids), and each one cost a whole new review round. The engine that
+    // reviewed gets the check's output and fixes its own edits in this same pass, at most review.repairAttempts times.
+    const repairsAllowed = repairAttempts(rc);
+    let repairsUsed = 0;
+    const repair = (stage, output) => {
+      repairsUsed++;
+      console.error('[review] the repository\'s ' + stage + ' rejected the reviewer\'s edits; ' + pick.engine + ' fixes them (' + repairsUsed + '/' + repairsAllowed + ')');
+      const t0 = Date.now();
+      const r = runRepair({ engine: pick.engine, engCfg: rc[pick.engine], dir, seat, slotsDir, slots, pr: f.pr, maxWaitMs,
+        prompt: repairPrompt({ number: f.pr, stage, output, verdict, changed: reviewerFiles(dir, head) }) });
+      common.appendLog(logFile, Object.assign({ event: 'review-repair', repo: cfg.repo, engine: pick.engine, pr: f.pr, head, stage,
+        attempt: repairsUsed, exit: r.status, ms: Date.now() - t0 }, seat ? { account: seat.name } : {}));
+    };
+
     const fixStarted = performance.now();
     let fixCommitMs = 0;
-    try {
-      if (commitLeftovers(dir, cfg.linkDependencies.concat(['reviews']))) fixCommitMs = Math.round(performance.now() - fixStarted);
-    } catch (err) {
-      console.error('[review] ' + err.message);
+    for (;;) {
+      try {
+        if (commitLeftovers(dir, cfg.linkDependencies.concat(['reviews'])) && !fixCommitMs) fixCommitMs = Math.round(performance.now() - fixStarted);
+      } catch (err) {
+        if (err.checkOutput && repairsUsed < repairsAllowed) { repair('commit hook', err.checkOutput); continue; }
+        console.error('[review] ' + err.message);
+        return 3;
+      }
+      const reviewedHead = common.gitOut(dir, ['rev-parse', 'HEAD']);
+      fs.mkdirSync(path.join(dir, 'reviews'), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), formatReviewFile(verdict, reviewedHead, res.stdout));
+      common.git(dir, ['add', '--', rel]);
+      const c = common.git(dir, ['commit', '-m', 'review: PR ' + f.pr + ' ' + verdict, '--', rel]);
+      if (c.status !== 0) { console.error('[review] could not commit the review file: ' + (c.stderr || c.stdout).trim()); return 3; }
+      const reviewCommit = common.gitOut(dir, ['rev-parse', 'HEAD']);
+      const push = common.git(dir, ['push', 'origin', 'HEAD:refs/heads/' + pr.headBranch]);
+      if (push.status === 0) break;
+      const output = cleanCheckOutput(push.stderr);
+      // A hook refused the push: take the report commit back (it is written again for the repaired head), repair, retry.
+      if (repairsUsed < repairsAllowed && !pushRejectedByRemote(push.stderr) && reviewedHead !== head
+        && common.git(dir, ['reset', '--soft', reviewCommit + '~1']).status === 0) {
+        repair('push hook', output);
+        continue;
+      }
+      console.error('[review] could not push the review: ' + output);
       return 3;
     }
-    const reviewedHead = common.gitOut(dir, ['rev-parse', 'HEAD']);
-    fs.mkdirSync(path.join(dir, 'reviews'), { recursive: true });
-    fs.writeFileSync(path.join(dir, rel), formatReviewFile(verdict, reviewedHead, res.stdout));
-    common.git(dir, ['add', '--', rel]);
-    const c = common.git(dir, ['commit', '-m', 'review: PR ' + f.pr + ' ' + verdict, '--', rel]);
-    if (c.status !== 0) { console.error('[review] could not commit the review file: ' + (c.stderr || c.stdout).trim()); return 3; }
-    const push = common.git(dir, ['push', 'origin', 'HEAD:refs/heads/' + pr.headBranch]);
-    if (push.status !== 0) { console.error('[review] could not push the review: ' + push.stderr.trim()); return 3; }
-    console.error('[review] ' + verdict + ' by ' + pick.engine + ' -> ' + rel);
+    console.error('[review] ' + verdict + ' by ' + pick.engine + ' -> ' + rel + (repairsUsed ? ' (after ' + repairsUsed + ' repair(s) of the reviewer\'s edits)' : ''));
     console.log(JSON.stringify({ engine: pick.engine, fixCommitMs }));
     return 0;
   }
@@ -532,7 +631,7 @@ function reviewPr({ f, separated, dir, cfg, rel }) {
 module.exports = {
   engineErrorTail,
   globToRegExp, needsReview, engineAllowed, pickEngine, parseVerdict, formatReviewFile, parseReviewFile,
-  gateReviewOk, netDiffSignature, extractSymbols, buildPrompt, engineCommand, listChanged, normPath, commitLeftovers, submodulePaths,
+  gateReviewOk, netDiffSignature, extractSymbols, buildPrompt, engineCommand, listChanged, normPath, commitLeftovers, submodulePaths, cleanCheckOutput, pushRejectedByRemote, repairAttempts, repairPrompt,
   codexSeats, runAcrossSeats, readQuota, lastRateLimits, codexSeatsQuota, seatExhausted, orderSeatsByRoom,
 };
 
