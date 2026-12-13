@@ -17,6 +17,8 @@ test('e2e: a delivery that stops before the PR still logs branch and head', () =
   assert.strictEqual(rec.branch, h.git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']));
   assert.strictEqual(rec.head, h.git(dir, ['rev-parse', 'HEAD']));
   assert.strictEqual(rec.pr, undefined);
+  assert.ok(rec.stopReason && rec.stopReason.length <= 300, 'stop reason missing: ' + JSON.stringify(rec));
+  assert.ok(res.stderr.replace(/\s+/g, ' ').includes(rec.stopReason.slice(0, 40)), rec.stopReason);
 });
 
 test('engineErrorTail: short, from the end, and without secrets', () => {
@@ -28,4 +30,14 @@ test('engineErrorTail: short, from the end, and without secrets', () => {
   assert.ok(!tail.includes(fake));
   assert.ok(!/Bearer abc/.test(tail));
   assert.strictEqual(r.engineErrorTail({ status: 1 }), '');
+});
+
+test('stopReason: from the start, at most 300 characters, without secrets', () => {
+  const { stopReason } = require('../deliver.cjs');
+  const fake = 'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2';
+  const reason = stopReason(new Error('merge gate refused (gate.cjs):\n  body lacks the owner line, token ' + fake + '\n' + 'x'.repeat(500)));
+  assert.match(reason, /^merge gate refused \(gate\.cjs\): body lacks the owner line/);
+  assert.ok(reason.length <= 300);
+  assert.ok(!reason.includes(fake));
+  assert.strictEqual(stopReason(undefined), '');
 });

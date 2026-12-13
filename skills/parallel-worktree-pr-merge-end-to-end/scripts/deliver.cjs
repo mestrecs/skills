@@ -407,6 +407,7 @@ async function deliver(argv, readConfig = loadConfig) {
     }
   } catch (err) {
     record.exit = err.exitCode || 2;
+    record.stopReason = stopReason(err);
     throw err;
   } finally {
     // branch and head are written on every outcome, also when the delivery stops before a PR exists
@@ -416,6 +417,14 @@ async function deliver(argv, readConfig = loadConfig) {
     common.appendLog(path.join(common.parallelHome(), 'queue.jsonl'), record);
     if (branchLock) common.releaseLock(branchLock);
   }
+}
+
+// The reason a delivery stopped, for the log: without it, counting why deliveries stop meant asking each chat.
+// Secrets redacted, whitespace collapsed, the first 300 characters (where the stop message puts the cause).
+function stopReason(err) {
+  const { redact } = require('./pr-body.cjs');
+  const text = redact(String((err && err.message) || '')).replace(/\s+/g, ' ').trim();
+  return text.length > 300 ? text.slice(0, 300) : text;
 }
 
 async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
@@ -730,7 +739,7 @@ function waitForChecks(cfg, forge, n, head, dir, testedBase) {
   }
 }
 
-module.exports = { deliver, reviewGate, deliveryLockFile, deliverEnv, needRetest, decideGate, isDocsOnly, dirtyFiles, inWindow, checkHealth, shellQuote, dependencyChanges };
+module.exports = { deliver, stopReason, reviewGate, deliveryLockFile, deliverEnv, needRetest, decideGate, isDocsOnly, dirtyFiles, inWindow, checkHealth, shellQuote, dependencyChanges };
 
 if (require.main === module) {
   deliver(process.argv.slice(2)).then((code) => process.exit(code), (e) => {
