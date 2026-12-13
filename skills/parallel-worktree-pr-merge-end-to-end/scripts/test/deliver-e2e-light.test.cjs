@@ -229,3 +229,46 @@ test('e2e: nothing is cited, nothing moves', () => {
   assert.strictEqual(r.status, 0, r.stderr);
   assert.match(h.git(w.origin, ['ls-tree', 'main', 'api']), new RegExp('^160000 commit ' + OLD));
 });
+
+// followBase: the pointer goes to the head of the submodule's branch when that head contains the merge commit, so the
+// parent never points to an older commit than its branch already has (a merge commit can be behind by the time it ships).
+const TIP = 'c'.repeat(40);
+function followBaseWorld(tipHasMerge) {
+  const w = h.makeWorld({ submodules: [{ path: 'api', repo: 'acme/api', followBase: 'main' }] });
+  h.git(w.repo, ['update-index', '--add', '--cacheinfo', '160000,' + OLD + ',api']);
+  h.git(w.repo, ['commit', '-m', 'add the api pointer']);
+  h.git(w.repo, ['push', 'origin', 'main']);
+  const wrapper = path.join(w.tmp, 'gh-follow.cjs');
+  const shared = path.join(w.tmp, 'fake-gh.cjs');
+  fs.writeFileSync(wrapper, [
+    "'use strict';",
+    "const cp = require('child_process');",
+    "const a = process.argv.slice(2);",
+    "if (a[0] === 'pr' && a[1] === 'view' && a.includes('acme/api')) { console.log(JSON.stringify({ state: 'MERGED', mergeCommit: { oid: '" + NEW + "' } })); process.exit(0); }",
+    "if (a[0] === 'api' && a[1] === 'repos/acme/api/commits/main') { console.log(JSON.stringify({ sha: '" + TIP + "' })); process.exit(0); }",
+    "if (a[0] === 'api' && a[1] === 'repos/acme/api/compare/" + NEW + "..." + TIP + "') { console.log(JSON.stringify({ status: '" + (tipHasMerge ? 'ahead' : 'diverged') + "' })); process.exit(0); }",
+    "if (a[0] === 'api' && /^repos\\/acme\\/api\\/compare\\//.test(a[1])) { console.log(JSON.stringify({ status: 'ahead' })); process.exit(0); }",
+    "const r = cp.spawnSync(process.execPath, [" + JSON.stringify(shared) + '].concat(a), { stdio: \'inherit\' });',
+    "process.exit(r.status === null ? 1 : r.status);",
+  ].join(String.fromCharCode(10)));
+  w.env.PARALLEL_PR_GH = wrapper;
+  return w;
+}
+
+test('e2e: followBase moves the pointer to the head of the branch that contains the cited merge', () => {
+  const w = followBaseWorld(true);
+  const dir = h.newTask(w, 'pointer-follow', { 'src/uses-api.js': 'x\n' });
+  const r = h.node(w, 'deliver.cjs', ['--dir', dir, '--title', 'feat: use the new api call (acme/api#7)', '--max-wait', '1']);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stderr, /pointer api for acme\/api#7: head of main/);
+  assert.match(h.git(w.origin, ['ls-tree', 'main', 'api']), new RegExp('^160000 commit ' + TIP));
+  assert.match(h.git(w.origin, ['log', '--format=%s', 'main']), /chore\(api\): point to acme\/api#7 \(cccccccc, head of main\)/);
+});
+
+test('e2e: followBase keeps the merge commit when the branch head does not contain it', () => {
+  const w = followBaseWorld(false);
+  const dir = h.newTask(w, 'pointer-follow-no', { 'src/uses-api.js': 'x\n' });
+  const r = h.node(w, 'deliver.cjs', ['--dir', dir, '--title', 'feat: use it (acme/api#7)', '--max-wait', '1']);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(h.git(w.origin, ['ls-tree', 'main', 'api']), new RegExp('^160000 commit ' + NEW));
+});

@@ -120,6 +120,7 @@ function validateConfig(cfg) {
     }
   }
   if (!Array.isArray(cfg.submodules) || cfg.submodules.some((s) => !isObj(s) || typeof s.path !== "string" || !/^[\w./-]+$/.test(s.path) || s.path.includes("..") || typeof s.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(s.repo))) e.push("submodules must be a list of { path, repo: owner/name }");
+  else if (cfg.submodules.some((s) => s.followBase !== undefined && (typeof s.followBase !== "string" || !/^[\w./-]+$/.test(s.followBase) || s.followBase.includes("..")))) e.push("submodules[].followBase must be a branch name");
   if (cfg.mergeGate !== null && cfg.mergeGate !== undefined && (typeof cfg.mergeGate !== 'string' || !cfg.mergeGate.trim())) e.push('mergeGate must be null or a command string');
   if (cfg.bodyCheck !== null && cfg.bodyCheck !== undefined && (typeof cfg.bodyCheck !== 'string' || !cfg.bodyCheck.trim())) e.push('bodyCheck must be null or a command string');
   if (!isObj(cfg.prBody) || typeof cfg.prBody.useEngine !== "boolean") e.push("prBody.useEngine must be true or false");
