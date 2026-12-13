@@ -67,3 +67,32 @@ test('review gate: a new code commit after the review asks for a new review', ()
   assert.strictEqual(g.ok, false);
   assert.match(g.reason, /b\.txt/);
 });
+
+// A conflict that ANOTHER pull request resolved inside its own branch, before it merged into the base, is not a
+// resolution in this PR: only the merges on this branch's own line (first parent) count. Field report 2026-12-13:
+// a PR that never touched two files lost its review because another PR had resolved a conflict in them.
+test('review gate: a conflict another PR resolved in its own branch keeps this review valid', () => {
+  const { w, dir } = setup('other-resolved', { 'a.txt': 'from the PR\n' });
+  const write = (name, text) => fs.writeFileSync(path.join(w.repo, name), text);
+  write('c.txt', 'base v1\n');
+  h.git(w.repo, ['add', 'c.txt']);
+  h.git(w.repo, ['commit', '-m', 'add c']);
+  h.git(w.repo, ['checkout', '-b', 'other']);
+  write('c.txt', 'from the other PR\n');
+  h.git(w.repo, ['commit', '-am', 'other changes c']);
+  h.git(w.repo, ['checkout', 'main']);
+  write('c.txt', 'base v2\n');
+  h.git(w.repo, ['commit', '-am', 'base changes c']);
+  h.git(w.repo, ['checkout', 'other']);
+  assert.throws(() => h.git(w.repo, ['merge', '--no-edit', 'main']), /CONFLICT|merge/);
+  write('c.txt', 'other and base, by hand\n');
+  h.git(w.repo, ['add', 'c.txt']);
+  h.git(w.repo, ['commit', '--no-edit']);
+  h.git(w.repo, ['checkout', 'main']);
+  h.git(w.repo, ['merge', '--no-ff', '--no-edit', 'other']);
+  h.git(w.repo, ['push', 'origin', 'main']);
+  h.git(dir, ['fetch', 'origin']);
+  h.git(dir, ['merge', '--no-edit', 'origin/main']);
+  const g = reviewGate(dir, CFG, 7);
+  assert.strictEqual(g.ok, true, g.reason);
+});
