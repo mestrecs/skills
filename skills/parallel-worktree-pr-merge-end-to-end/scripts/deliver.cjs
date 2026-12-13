@@ -262,7 +262,9 @@ function reviewGate(dir, cfg, n) {
   const conflictResolved = (file) => {
     if (resolvedError) throw resolvedError;
     if (!resolvedByMerge) try {
-      const merges = common.git(dir, ['log', '--merges', '--format=%H', rv.head + '..HEAD']);
+      // --first-parent: only the merges on this branch's own line. A merge inside another PR's branch arrives through the
+      // base, was reviewed there, and resolved nothing of this PR (field report 2026-12-13: two files this PR never touched).
+      const merges = common.git(dir, ['log', '--merges', '--first-parent', '--format=%H', rv.head + '..HEAD']);
       if (merges.status !== 0) throw new Error('git log failed');
       const found = new Set();
       for (const m of merges.stdout.split(/\r?\n/).filter(Boolean)) {
