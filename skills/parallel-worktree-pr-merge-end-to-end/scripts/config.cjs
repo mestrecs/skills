@@ -28,6 +28,9 @@ const DEFAULTS = {
   // A project check that must pass right before the merge (after tests and review), run in the worktree.
   // Env: DELIVER_PR, DELIVER_BRANCH, DELIVER_BASE, DELIVER_HEAD, DELIVER_REPO. Non-zero exit stops the delivery (exit 4).
   mergeGate: null,
+  // A check of the PR text before the quick check and the suite, run in the worktree. Env: the mergeGate env without
+  // DELIVER_PR, plus DELIVER_BODY_FILE (the text; the command may rewrite it) and DELIVER_TITLE. Non-zero exit: exit 4.
+  bodyCheck: null,
   // Light tests before a push, the whole suite once on the final head. Off until `command` is set (see focused-tests.cjs).
   focusedTests: null,
   // Submodules whose merged pull requests move the pointer when the delivery text cites them: [{ "path": "api", "repo": "owner/api" }].
@@ -118,6 +121,7 @@ function validateConfig(cfg) {
   }
   if (!Array.isArray(cfg.submodules) || cfg.submodules.some((s) => !isObj(s) || typeof s.path !== "string" || !/^[\w./-]+$/.test(s.path) || s.path.includes("..") || typeof s.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(s.repo))) e.push("submodules must be a list of { path, repo: owner/name }");
   if (cfg.mergeGate !== null && cfg.mergeGate !== undefined && (typeof cfg.mergeGate !== 'string' || !cfg.mergeGate.trim())) e.push('mergeGate must be null or a command string');
+  if (cfg.bodyCheck !== null && cfg.bodyCheck !== undefined && (typeof cfg.bodyCheck !== 'string' || !cfg.bodyCheck.trim())) e.push('bodyCheck must be null or a command string');
   if (!isObj(cfg.prBody) || typeof cfg.prBody.useEngine !== "boolean") e.push("prBody.useEngine must be true or false");
   if (typeof cfg.defectLogAuto !== "boolean") e.push("defectLogAuto must be true or false");
   if (typeof cfg.defectLog !== "string" || !cfg.defectLog || cfg.defectLog.startsWith("/") || cfg.defectLog.includes("..")) e.push("defectLog must be a relative path inside the repo");

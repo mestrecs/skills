@@ -89,6 +89,7 @@ If review is required for critical paths, also ask for the glob list (migrations
 | `linkDependencies` | Folders linked into each worktree (junction or symlink). List them in `.gitignore` without a trailing slash (`node_modules`, not `node_modules/`). |
 | `testCommand` | The full suite as one command string, a list of command strings, or null. Delivery runs every listed command within one queue slot and prints all command failures together with the full log path under `~/.parallel-pr/suite-logs/`. |
 | `quickCheckCommand` | A fast check before the suite and push, or null. It runs again on the head the reviewer left (when the review added commits), before the suite and the push. |
+| `bodyCheck` | A check of the PR text before the quick check and the suite, or null. It gets the `mergeGate` environment (no `DELIVER_PR` yet) plus `DELIVER_BODY_FILE`, a file with the text that the command may rewrite, and `DELIVER_TITLE`. A non-zero exit stops the delivery (exit 4) before any test runs; the PR opens with the text as the check left it. |
 | `guard.rules` | `basePush`, `noVerify`, `manualPrMerge`, `mainCheckout` and `sharedDependencies`. All default to `true`. Set any one to `false` to disable it. See [Git guard](guard.md). |
 | `parallel.suiteSlots` | Suites at once on this machine. `stuckSuiteMinutes`: a slot older than this is stale. `minFreeMemoryGB`: do not start below this. |
 | `review.requiredFor` | `always`, `critical` or `never`. |

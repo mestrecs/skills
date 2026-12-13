@@ -7,6 +7,7 @@
 //             3 review missing or blocked | 4 gate refused | 5 conflict with base
 //             6 tests red | 7 another delivery holds the merge lock, or is already delivering the same branch
 const fs = require('fs');
+const os = require('os');
 const { createHash } = require('crypto');
 const path = require('path');
 const common = require('./common.cjs');
@@ -338,6 +339,23 @@ function deliverEnv(cfg, { pr, branch, head, mergeSha }) {
   return env;
 }
 
+// Runs cfg.bodyCheck on the PR text before the suite. The command gets the deliver env plus DELIVER_BODY_FILE
+// (the text, which it may rewrite) and DELIVER_TITLE. Non-zero exit stops the delivery (exit 4). Returns the text.
+function checkBody(dir, cfg, { branch, title, body }) {
+  const file = path.join(os.tmpdir(), 'parallel-pr-body-' + process.pid + '-' + Date.now() + '.md');
+  fs.writeFileSync(file, body, 'utf8');
+  try {
+    const env = { ...deliverEnv(cfg, { branch, head: sha(dir, 'HEAD') }), DELIVER_BODY_FILE: file, DELIVER_TITLE: title || '' };
+    const r = common.run(cfg.bodyCheck, [], { shell: true, cwd: dir, env });
+    if (r.status !== 0) throw new Stop(4, 'body check refused (' + cfg.bodyCheck + '):' + '\n' + common.tail((r.stdout || '') + '\n' + (r.stderr || ''), 20));
+    const text = fs.readFileSync(file, 'utf8');
+    if (text !== body) say('PR text completed by the body check');
+    return text.trim() ? text : body;
+  } finally {
+    try { fs.rmSync(file, { force: true }); } catch (_) { /* temp file */ }
+  }
+}
+
 async function deploy(cfg, forge, mergedSha, ctx = {}) {
   const d = cfg.deploy;
   if (d.mode === 'none') return;
@@ -507,6 +525,18 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
     const logged = time('defectLog', () => defectLog.recordFix(dir, cfg, prTitle, files, flags.proof));
     if (logged) { say('defect log ' + logged.id + (logged.promoted ? ' is FIXED, with proof' : logged.created ? ' written, AWAITING-PROOF' : ' already written')); record.defect = logged.id; }
   } catch (e) { throw new Stop(2, e.message); }
+
+  // 1d. the PR text checked before the suite (bodyCheck): a refusal caused only by the PR text used to come
+  // from the merge gate, after the suite and the review had already run. The check may rewrite the text.
+  if (cfg.bodyCheck) {
+    if (body === null) {
+      const built = time('body', () => buildBody(dir, cfg, { title: prTitle }));
+      body = built.text;
+      record.bodyEngine = built.engine;
+      say('PR text written from the diff' + (built.engine ? ' (why and left-out by ' + built.engine + ')' : ''));
+    }
+    body = time('bodyCheck', () => checkBody(dir, cfg, { branch, title: prTitle, body }));
+  }
 
   // 2. quick check, tests, push
   // The quick check runs again below, after the review: the reviewer's commits are the ones that used to reach the
