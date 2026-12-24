@@ -358,6 +358,21 @@ function checkBody(dir, cfg, { branch, title, body }) {
   }
 }
 
+// Does this delivery need the other model's review? The changed paths answer first. When they say no, the project's own
+// command (review.requiredCheck) has the last word, so a merge gate that also reads the diff does not refuse the
+// delivery after the whole suite ran. A check that fails to run asks for the review: that costs less than a late refusal.
+function reviewNeeded(dir, cfg, files, { pr, branch, head }, asked = new Map()) {
+  if (review.needsReview(cfg.review, files)) return true;
+  const command = cfg.review.requiredCheck;
+  if (!command || cfg.review.requiredFor === 'never') return false;
+  if (!asked.has(head)) {
+    const r = common.run(command, [], { shell: true, cwd: dir, env: deliverEnv(cfg, { pr, branch, head }) });
+    asked.set(head, r.status !== 0);
+    if (r.status !== 0) say('review required by the project check:' + '\n' + common.tail((r.stdout || '') + '\n' + (r.stderr || ''), 5));
+  }
+  return asked.get(head);
+}
+
 async function deploy(cfg, forge, mergedSha, ctx = {}) {
   const d = cfg.deploy;
   if (d.mode === 'none') return;
@@ -599,7 +614,8 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
   say('PR ' + n);
 
   // 4. review (outside the merge lock: it is slow)
-  const reviewRequired = review.needsReview(cfg.review, files);
+  const asked = new Map(); // the project check answers once per commit
+  const reviewRequired = time('reviewCheck', () => reviewNeeded(dir, cfg, files, { pr: n, branch, head: sha(dir, 'HEAD') }, asked));
   if (reviewRequired) {
     const readHistory = () => {
       const history = reviewHistory((args) => common.gitOut(dir, args), 'origin/' + base, sha(dir, 'HEAD'),
@@ -685,13 +701,14 @@ async function deliverBranch({ dir, cfg, flags, body, separated, record }) {
       (head !== tested.head && !needsRetest(tested, current)));
     if (pipelineRequired) time('checks', () => waitForChecks(cfg, forge, n, head, dir, current.base));
     files = changedFiles(dir, 'origin/' + base, 'HEAD');
+    const needed = time('reviewCheck', () => reviewNeeded(dir, cfg, files, { pr: n, branch, head }, asked));
     const gate = time('gate', () => decideGate({
       pushed: remoteHead(dir, branch) === head,
       upToDate: isAncestor(dir, 'origin/' + base, 'HEAD'),
       testsGreen: isGitLab ? pipelineRequired || (tested?.head === head && tested.base === current.base)
         : !needsRetest(baseline, current),
-      reviewRequired: review.needsReview(cfg.review, files),
-      review: review.needsReview(cfg.review, files) ? reviewGate(dir, cfg, n) : { ok: true },
+      reviewRequired: needed,
+      review: needed ? reviewGate(dir, cfg, n) : { ok: true },
     }));
     if (!gate.ok) throw new Stop(4, 'gate refused: ' + gate.reason);
     if (cfg.mergeGate) {

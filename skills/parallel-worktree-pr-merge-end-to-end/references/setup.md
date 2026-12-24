@@ -94,6 +94,7 @@ If review is required for critical paths, also ask for the glob list (migrations
 | `parallel.suiteSlots` | Suites at once on this machine. `stuckSuiteMinutes`: a slot older than this is stale. `minFreeMemoryGB`: do not start below this. |
 | `review.requiredFor` | `always`, `critical` or `never`. |
 | `review.criticalPaths` | Globs that trigger review. Put the paths where a mistake costs money or trust: payments, migrations, authentication, customer isolation. |
+| `review.requiredCheck` | A project command asked when `criticalPaths` say no review, or null. Exit 0 means no review; anything else asks for one. It gets the `mergeGate` environment. Use it when your merge gate also reads the diff, so both follow one rule and a delivery is not refused after the suite. |
 | `review.singlePass` | Default `true`: the reviewer fixes and approves, and a BLOCK needs an `OWNER-QUESTION:` line. `false` restores the old rounds. |
 | `review.blockCeiling` | Default `0` (no ceiling). A positive number stops after that many blocked heads until `--separated` is given. |
 | `review.repairAttempts` | Default `2`. When the repository's commit or push hook rejects the reviewer's edits, the engine that reviewed gets the hook's output and fixes its edits, up to this many times, before the review stops. `0` turns it off. |

@@ -45,6 +45,8 @@ const DEFAULTS = {
   review: {
     requiredFor: 'critical',
     criticalPaths: [],
+    // A project command asked when criticalPaths say no review: exit 0 = none needed, anything else = review. Env: as mergeGate.
+    requiredCheck: null,
     engines: ['claude'],
     claude: { model: 'sonnet', effort: 'medium' },
     codex: { model: '<latest>', effort: 'medium', maxWindowPct: 90, maxWeekPct: 80, sharedAccount: false },
@@ -141,6 +143,7 @@ function validateConfig(cfg) {
   const r = cfg.review || {};
   if (!['always', 'critical', 'never'].includes(r.requiredFor)) e.push('review.requiredFor must be always, critical or never');
   if (!Array.isArray(r.criticalPaths)) e.push('review.criticalPaths must be a list');
+  if (r.requiredCheck !== null && r.requiredCheck !== undefined && (typeof r.requiredCheck !== 'string' || !r.requiredCheck.trim())) e.push('review.requiredCheck must be a command or null');
   if (!Array.isArray(r.engines) || r.engines.some((x) => !['claude', 'codex', 'gemini'].includes(x))) e.push('review.engines must list claude, codex, gemini');
   if (!Number.isInteger(r.maxParallel) || r.maxParallel < 1) e.push('review.maxParallel must be an integer >= 1');
   for (const n of ['claude', 'codex', 'gemini']) {
